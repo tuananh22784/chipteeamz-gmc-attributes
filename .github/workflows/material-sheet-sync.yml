@@ -56,17 +56,6 @@ jobs:
           assert len(rows)==cp['scanned']==len({r['id'] for r in rows})
           assert json.load(open('out/summary.json'))['auto_fix_eligible']==0
           PY
-      - name: Review Material by Product ID (staff-confirmed, read only GMC)
-        env:
-          GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
-          MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
-          MATERIAL_SHEET_ID: ${{ secrets.MATERIAL_SHEET_ID }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
-          chmod 600 merchant-credentials.json
-          trap 'rm -f merchant-credentials.json' EXIT
-          python material_product_queue.py --out out
       - name: Refetch Shopify evidence in bounded batches (up to 1500 items)
         env:
           SHOPIFY_SHOP_DOMAIN: ${{ secrets.SHOPIFY_SHOP_DOMAIN }}
@@ -83,17 +72,6 @@ jobs:
           chmod 600 merchant-credentials.json
           trap 'rm -f merchant-credentials.json' EXIT
           python attribute_sheet_sync.py --out out
-      - name: Build grouped Pattern review queue (Google Sheets only)
-        env:
-          GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
-          MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
-          MATERIAL_SHEET_ID: ${{ secrets.MATERIAL_SHEET_ID }}
-        run: |
-          set -euo pipefail
-          printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
-          chmod 600 merchant-credentials.json
-          trap 'rm -f merchant-credentials.json' EXIT
-          python pattern_group_queue.py --out out
       - name: Save audit snapshot
         if: success()
         uses: actions/cache/save@v4

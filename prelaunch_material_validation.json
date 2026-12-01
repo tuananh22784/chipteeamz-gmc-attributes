@@ -1,0 +1,15 @@
+{
+  "review_rows": 1,
+  "distinct_product_ids": 1,
+  "listed_variant_ids": 2,
+  "pending_material_before": 21,
+  "already_approved_groups": 0,
+  "gmc_write": false,
+  "structural_check_passed": true,
+  "issues": [],
+  "limitations": [
+    "Cannot establish whether variants really share the same fabric.",
+    "Cannot certify actual Sheet write/retry behavior without a controlled live smoke test.",
+    "Does not evaluate all unapproved Material items outside Pending_Material."
+  ]
+}

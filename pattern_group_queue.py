@@ -148,8 +148,23 @@ def process_group_approvals(existing,desired,product_rows,rule_rows,hist_rows):
     for o in existing:
         key=o.get('group_id','');wanted=desired_map.get(key)
         if not wanted:
-            # A group whose membership changed must never be applied silently.
-            # Keep edited work in a quarantined row for manual reconciliation.
+            # Durable approval may already have been saved before the queue was
+            # cleaned up (e.g. GitHub workflow interrupted). Only remove the
+            # orphaned review if ALL exact product rules exist, have the same
+            # value and originate from this grouped approval workflow. History
+            # repair is handled separately by recover_group_history().
+            state=o.get('status','').strip().upper()
+            val=('NOT_APPLICABLE' if state=='NOT_APPLICABLE'
+                 else str(o.get('confirmed_value','')).strip())
+            ids=str(o.get('product_ids','')).split('|')
+            if (state in ('APPROVE','NOT_APPLICABLE') and val and ids
+                and len(ids)==len(set(ids))==int(o.get('product_count') or 0)
+                and all(pid.isdigit() and
+                        (rule:=rules.get('PATTERN:PRODUCT:'+pid)) and
+                        rule.get('source')=='GOOGLE_SHEETS_DESIGN_GROUP' and
+                        norm(rule.get('confirmed_value'))==norm(val)
+                        for pid in ids)):
+                done.add(key)
             continue
         for f in ('product_ids','product_count','design_code','scope'):
             if str(o.get(f,''))!=str(wanted.get(f,'')):
@@ -186,7 +201,7 @@ def process_group_approvals(existing,desired,product_rows,rule_rows,hist_rows):
         done.add(key)
     remaining=[]
     for o in existing:
-        if o.get('group_id') not in desired_map and (o.get('confirmed_value') or o.get('staff_note') or o.get('status','').upper() in ('APPROVE','NOT_APPLICABLE')):
+        if o.get('group_id') not in desired_map and o.get('group_id') not in done and (o.get('confirmed_value') or o.get('staff_note') or o.get('status','').upper() in ('APPROVE','NOT_APPLICABLE')):
             stale=dict(o);stale['status']='STALE_REVIEW';stale['validation_message']='GROUP_MEMBERSHIP_CHANGED; no rules written'
             remaining.append(stale)
     for g in desired:

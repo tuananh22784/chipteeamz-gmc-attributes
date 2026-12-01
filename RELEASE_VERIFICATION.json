@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-01",
+  "artifact_kind": "GitHub release candidate, read-only GMC",
+  "offline_tests_passed": 161,
+  "material_csv_rows": 1,
+  "material_candidate_groups": 1,
+  "material_variants_listed": 2,
+  "material_pending_before": 21,
+  "user_csv_structural_validation": "PASS",
+  "staff_approved_groups": 0,
+  "gmc_write": false,
+  "live_sheets_approval_test": "NOT_YET_PERFORMED",
+  "expected_live_next_step": "back up Sheets, deploy, run read-only GMC workflow, validate one controlled staff approval"
+}

@@ -72,6 +72,9 @@ def process_reviews(existing,desired,pending,approved,history):
     if len(bygid)!=len(desired):raise ValueError('DUPLICATE_GENERATED_MATERIAL_GROUP')
     if len({g['group_id'] for g in existing})!=len(existing):raise ValueError('DUPLICATE_EXISTING_MATERIAL_GROUP')
     pbyid={p['item_id']:p for p in pending}
+    rule_keys=[r.get('rule_key','') for r in approved]
+    if len(rule_keys)!=len(set(rule_keys)):
+        raise ValueError('DUPLICATE_APPROVED_MATERIAL_RULE_KEYS')
     existingrules={r['rule_key']:r for r in approved}
     updated_rules=list(approved);updated_hist=list(history);done=set();stats={'approved_groups':0,'new_item_rules':0,'blocked_groups':0}
     remaining_groups=[]
@@ -104,8 +107,14 @@ def process_reviews(existing,desired,pending,approved,history):
                                 'rule_key':key,'processed_at':stamp})
                     stats['approved_groups']+=1
                     continue
-            if status=='APPROVE':
-                r=dict(o);r['status']='STALE_REVIEW';r['validation_message']='GROUP_MEMBERSHIP_OR_AUDIT_CHANGED; manual check';remaining_groups.append(r)
+            # Never discard employee work when the underlying pending/audit
+            # membership changes, even if the employee has not clicked APPROVE.
+            if (status not in ('', 'PENDING') or o.get('confirmed_style') or
+                    o.get('confirmed_material') or o.get('same_material_verified') or
+                    o.get('staff_note')):
+                r=dict(o);r['status']='STALE_REVIEW'
+                r['validation_message']='GROUP_MEMBERSHIP_OR_AUDIT_CHANGED; manual check'
+                remaining_groups.append(r)
             continue
         for key in ('shopify_product_id','variant_count','item_ids','variant_styles','example_titles'):
             if str(o.get(key,''))!=str(reference.get(key,'')):
@@ -212,7 +221,8 @@ def sync(out,local=False,spreadsheet_id=None):
     if local:
         export_csv(out/'Approved_Rules.csv',rules,RULE_FIELDS);export_csv(out/'History.csv',hist,HISTORY_FIELDS)
     else:
-        if (sheet.get_tab('Approved_Rules',RULE_FIELDS)!=approved or
+        if (sheet.get_tab(TAB,FIELDS)!=review or
+            sheet.get_tab('Approved_Rules',RULE_FIELDS)!=approved or
             sheet.get_tab('History',HISTORY_FIELDS)!=history or
             sheet.get_tab('Pending_Material',PENDING_FIELDS)!=pending):
             raise RuntimeError('CONCURRENT_MATERIAL_EDIT: re-run safely')

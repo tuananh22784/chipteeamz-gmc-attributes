@@ -70,3 +70,30 @@ class RecoveryTest(unittest.TestCase):
         q,rr,h,done,stats=process_reviews([approval],[],[],[],[])
         self.assertEqual((len(q),len(rr)),(1,0))
         self.assertEqual(q[0]['status'],'STALE_REVIEW')
+
+class OperationalSafetyTest(unittest.TestCase):
+    def test_staff_note_survives_changed_membership(self):
+        rows=[p('1'),p('2')];g=material_candidates(rows,[a(x) for x in rows])[0]
+        edited={**g,'staff_note':'Needs supplier confirmation','status':'PENDING'}
+        q,r,h,done,stats=process_reviews([edited],[],[],[],[])
+        self.assertEqual(len(q),1)
+        self.assertEqual(q[0]['staff_note'],'Needs supplier confirmation')
+        self.assertEqual(q[0]['status'],'STALE_REVIEW')
+        self.assertEqual((r,h,done),([],[],set()))
+    def test_partial_staff_entry_survives_changed_membership(self):
+        rows=[p('1'),p('2')];g=material_candidates(rows,[a(x) for x in rows])[0]
+        edited={**g,'confirmed_material':'Cotton','status':'PENDING'}
+        q,_,_,_,_=process_reviews([edited],[],[],[],[])
+        self.assertEqual(q[0]['confirmed_material'],'Cotton')
+        self.assertEqual(q[0]['status'],'STALE_REVIEW')
+    def test_stale_approval_without_durable_rules_quarantined(self):
+        rows=[p('1'),p('2')];g=material_candidates(rows,[a(x) for x in rows])[0]
+        edited={**g,'status':'APPROVE','same_material_verified':'YES','confirmed_style':'T-shirt','confirmed_material':'Cotton'}
+        q,r,h,done,_=process_reviews([edited],[],[],[],[])
+        self.assertEqual(q[0]['status'],'STALE_REVIEW')
+        self.assertEqual((r,h,done),([],[],set()))
+    def test_duplicate_durable_rule_keys_block_processing(self):
+        rows=[p('1'),p('2')];g=material_candidates(rows,[a(x) for x in rows])[0]
+        dup={'rule_key':'ITEM:'+rows[0]['item_id'],'confirmed_material':'Cotton','confirmed_style':'T-shirt'}
+        with self.assertRaisesRegex(ValueError,'DUPLICATE_APPROVED'):
+            process_reviews([g],[g],rows,[dup,dup],[])

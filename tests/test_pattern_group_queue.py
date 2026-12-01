@@ -124,3 +124,26 @@ class GroupTests(unittest.TestCase):
         self.assertEqual([x['status'] for x in remain if x['group_id']==old['group_id']],['STALE_REVIEW'])
 
 if __name__=='__main__':unittest.main()
+
+class PatternCrashRecoveryTests(unittest.TestCase):
+    def test_completed_group_not_quarantined_after_crash(self):
+        pending=[p('11','Flame Skull NQS1234'),p('22','Flame Skull NQS1234')]
+        g=group_records(pending)[0]
+        g.update({'status':'APPROVE','confirmed_value':'Splatter'})
+        rules=[{'rule_key':'PATTERN:PRODUCT:'+pid,'attribute':'PATTERN','scope':'PRODUCT',
+                'product_id':pid,'confirmed_value':'Splatter',
+                'source':'GOOGLE_SHEETS_DESIGN_GROUP'} for pid in ('11','22')]
+        queue,new_rules,hist,approved=process_group_approvals([g],[],{},rules,[])
+        self.assertEqual((queue,new_rules,hist,approved),([],[],[],1))
+        repaired=recover_group_history(rules,[],[])
+        self.assertEqual({h['rule_key'] for h in repaired},{r['rule_key'] for r in rules})
+    def test_incomplete_durable_group_stays_quarantined(self):
+        pending=[p('11','Flame Skull NQS1234'),p('22','Flame Skull NQS1234')]
+        g=group_records(pending)[0]
+        g.update({'status':'APPROVE','confirmed_value':'Splatter'})
+        rules=[{'rule_key':'PATTERN:PRODUCT:11','attribute':'PATTERN','scope':'PRODUCT',
+                'product_id':'11','confirmed_value':'Splatter',
+                'source':'GOOGLE_SHEETS_DESIGN_GROUP'}]
+        queue,_,_,approved=process_group_approvals([g],[],{},rules,[])
+        self.assertEqual(approved,0)
+        self.assertEqual(queue[0]['status'],'STALE_REVIEW')

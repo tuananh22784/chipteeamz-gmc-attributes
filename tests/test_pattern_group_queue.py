@@ -1,7 +1,7 @@
 import unittest,sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
-from pattern_group_queue import group_records,process_group_approvals,canonical_pattern_product_id
+from pattern_group_queue import group_records,process_group_approvals,canonical_pattern_product_id,recover_group_history
 
 def p(pid, title, item=None):
     if item is None:
@@ -58,6 +58,49 @@ class GroupTests(unittest.TestCase):
     def test_same_product_variant_one_group(self):
         g=group_records([p('11','Leopard Butterfly NQS1234','shopify_US_11_1'),p('11','Leopard Butterfly NQS1234','shopify_US_11_2')])
         self.assertEqual(len(g),1)
+
+    def test_nbt914_remains_separate_despite_identical_titles(self):
+        rows=[p(str(100+i),'Custom Black and Blue Leopard Bowling Jersey NBT914') for i in range(8)]
+        groups=group_records(rows)
+        self.assertEqual(len(groups),8)
+        self.assertTrue(all(g['product_count']=='1' for g in groups))
+        self.assertEqual(len({g['group_id'] for g in groups}),8)
+
+    def test_nonexcluded_identical_titles_still_group(self):
+        groups=group_records([p('11','Flag Smoke NQS1234'),p('22','Flag Smoke NQS1234')])
+        self.assertEqual(len(groups),1)
+        self.assertEqual(groups[0]['product_count'],'2')
+
+    def test_retry_after_rules_written_recovers_missing_history(self):
+        pending=[p('11','Blue Flame Skull NQS1234'),p('22','Red Flame Skull NQS1234')]
+        group=group_records(pending)[0]
+        group['confirmed_value']='Splatter';group['status']='APPROVE'
+        existing=[{'rule_key':'PATTERN:PRODUCT:11','attribute':'PATTERN','scope':'PRODUCT','product_id':'11','confirmed_value':'Splatter'}]
+        rest,rules,hist,n=process_group_approvals([group],group_records(pending),{x['product_id']:x for x in pending},existing,[])
+        self.assertEqual((len(rest),len(rules),len(hist),n),(0,1,2,1))
+        self.assertEqual({h['rule_key'] for h in hist},{'PATTERN:PRODUCT:11','PATTERN:PRODUCT:22'})
+
+    def test_interrupted_sheets_sync_history_recovered(self):
+        rows=[p('11','Blue Flame Skull NQS1234'),p('22','Red Flame Skull NQS1234')]
+        rules=[{'rule_key':'PATTERN:PRODUCT:11','attribute':'PATTERN','scope':'PRODUCT',
+                'product_id':'11','confirmed_value':'Splatter','source':'GOOGLE_SHEETS_DESIGN_GROUP'}]
+        repairs=recover_group_history(rules,[],rows)
+        self.assertEqual(len(repairs),1)
+        self.assertEqual(repairs[0]['rule_key'],'PATTERN:PRODUCT:11')
+        self.assertEqual(recover_group_history(rules,repairs,rows),[])
+
+    def test_artwork_title_changed_blocks_approval(self):
+        original=group_records([p('11','Blue Flame Skull NQS1234')])[0]
+        original['status']='APPROVE';original['confirmed_value']='Splatter'
+        desired=group_records([p('11','Different Red Dragon NQS1234')])
+        with self.assertRaisesRegex(ValueError,'GROUP_ARTWORK_TITLE_CHANGED'):
+            process_group_approvals([original],desired,{'11':p('11','Different Red Dragon NQS1234')},[],[])
+
+    def test_duplicate_current_groups_blocks_approval(self):
+        pending=[p('11','Blue Flame Skull NQS1234')]
+        group=group_records(pending)[0]
+        with self.assertRaisesRegex(ValueError,'DUPLICATE_EXISTING_GROUP_KEYS'):
+            process_group_approvals([group,group],group_records(pending),{'11':pending[0]},[],[])
 
     def test_approve_creates_product_rules_and_history(self):
         pending=[p('11','Blue Flame Skull NQS1234'),p('22','Red Flame Skull NQS1234')]

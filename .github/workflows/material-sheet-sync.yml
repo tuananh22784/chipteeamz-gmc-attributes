@@ -72,6 +72,17 @@ jobs:
           chmod 600 merchant-credentials.json
           trap 'rm -f merchant-credentials.json' EXIT
           python attribute_sheet_sync.py --out out
+      - name: Build grouped Pattern review queue (Google Sheets only)
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
+          MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
+          MATERIAL_SHEET_ID: ${{ secrets.MATERIAL_SHEET_ID }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
+          chmod 600 merchant-credentials.json
+          trap 'rm -f merchant-credentials.json' EXIT
+          python pattern_group_queue.py --out out
       - name: Save audit snapshot
         if: success()
         uses: actions/cache/save@v4
@@ -90,6 +101,7 @@ jobs:
             out/attribute_shopify_evidence.csv
             out/attribute_shopify_refetch_summary.json
             out/refetch_batch_progress.json
+            out/pattern_group_review_summary.json
             out/sheet_approved_attribute_rules.csv
             out/sheet_approved_rules.csv
             out/audit.csv

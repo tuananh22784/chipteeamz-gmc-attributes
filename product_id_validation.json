@@ -1,0 +1,13 @@
+{
+  "sample": "audit(20261128-103953).csv",
+  "total_items": 4500,
+  "verified_id_format": 4490,
+  "excluded_unverified_or_invalid": 10,
+  "missing_pattern_items_on_sample": 3853,
+  "unique_product_ids_missing_pattern": 3752,
+  "duplicate_variants_saved": 101,
+  "review_groups_after_safe_cross_product_grouping": 3638,
+  "additional_grouping_savings": 114,
+  "total_review_rows_saved_vs_items": 215,
+  "gmc_write": false
+}

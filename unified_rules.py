@@ -350,7 +350,12 @@ def augment(row,rules,evidence=None,shirt_evidence=None):
     item_rule=staff.get('ITEM:'+str(row.get('id','')))
     style_key='STYLE:'+normalized(row.get('style_resolved') or row.get('variant_style') or '')
     style_rule=staff.get(style_key)
-    rule=item_rule or style_rule
+    product_rule=staff.get('PRODUCT:'+str(row.get('shopify_product_id','')))
+    product_style=normalized(product_rule.get('confirmed_style','')) if product_rule else ''
+    row_style=normalized(row.get('style_resolved') or row.get('variant_style') or '')
+    # Never spread Product Material to a different variant style or override ITEM.
+    if product_rule and row_style and row_style!=product_style:product_rule=None
+    rule=item_rule or product_rule or style_rule
     if rule and row.get('shopify_status')=='SHOPIFY_VERIFIED' and not row.get('current_material'):
         composition=rule['confirmed_material']
         row.update({'material_rule_id':rule['rule_key'],'material_source':'GOOGLE_SHEETS_STAFF',

@@ -37,21 +37,47 @@ def build_pending(audit,old_pending=(),rules=()):
     existing={r.get('item_id'):r for r in old_pending if r.get('item_id')}
     known={r['rule_key'] for r in rules}
     result=[]
+    audit_rows=load_csv(audit)
+    siblings={}
+    for sibling in audit_rows:
+        siblings.setdefault(str(sibling.get('shopify_product_id','')),[]).append(sibling)
+    assigned_products=set()
+    # Do not silently fold an employee-edited ITEM task into a PRODUCT approval.
+    protected_products=set()
+    for old in old_pending:
+        edited=bool(old.get('confirmed_style') or old.get('confirmed_material') or old.get('staff_note') or old.get('status','PENDING') not in ('','PENDING'))
+        if edited and old.get('scope','ITEM').strip().upper()=='ITEM':
+            protected_products.add(str(old.get('shopify_product_id','')))
     for r in source_rows(audit):
         item=r['id'];old=existing.get(item,{})
         style=r.get('style_resolved') or r.get('variant_style') or ''
+        pid=str(r.get('shopify_product_id',''))
+        sib=siblings.get(pid,[])
+        styles={style_norm(x.get('style_resolved') or x.get('variant_style') or '') for x in sib}
+        known_materials={norm(x.get('approved_material') or x.get('current_material')) for x in sib if x.get('approved_material') or x.get('current_material')}
+        safe_product=bool(pid not in protected_products and pid and pid.isdigit() and len(styles)==1 and len(known_materials)<=1 and all(x.get('shopify_status')=='SHOPIFY_VERIFIED' for x in sib))
+        # Migrate untouched legacy ITEM tasks to PRODUCT; preserve edited rows verbatim.
+        edited=bool(old.get('confirmed_style') or old.get('confirmed_material') or old.get('staff_note') or (old.get('status','PENDING') not in ('','PENDING')))
+        chosen_scope=(old.get('scope') if edited or old.get('scope')=='STYLE' else None) or ('PRODUCT' if safe_product else 'ITEM')
+        if chosen_scope=='PRODUCT' and not safe_product:chosen_scope='ITEM'
+        if chosen_scope=='PRODUCT' and pid in assigned_products:continue
         entry={'item_id':item,'shopify_product_id':r.get('shopify_product_id',''),
                'shopify_variant_id':r.get('shopify_variant_id',''),'product_title':r.get('title',''),
                'variant_style':r.get('variant_style',''),'resolved_style':style,
                'material_decision':r.get('material_decision',''),'review_reason':r.get('material_reason',''),
-               'scope':old.get('scope') or 'ITEM',
+               'scope':chosen_scope,
                'confirmed_style':old.get('confirmed_style',''), 'confirmed_material':old.get('confirmed_material',''),
                'staff_note':old.get('staff_note',''),'status':old.get('status') or 'PENDING'}
         if rule_key(entry) in known:continue
+        if chosen_scope=='PRODUCT':
+            assigned_products.add(pid)
+            entry['review_reason']=str(entry['review_reason'])+'; PRODUCT_SCOPE: confirm all variants under Product ID share the approved fabric'
         result.append(entry)
     return result
 
 def rule_key(p):
+    if p.get('scope','ITEM').strip().upper()=='PRODUCT':
+        return 'PRODUCT:'+str(p.get('shopify_product_id',''))
     if p.get('scope','ITEM').strip().upper()=='STYLE':
         return 'STYLE:'+style_norm(p.get('confirmed_style') or p.get('resolved_style'))
     return 'ITEM:'+p['item_id']
@@ -77,7 +103,11 @@ def validate_pending(p):
     style=(p.get('confirmed_style') or p.get('resolved_style') or '').strip()
     if not style:return 'STYLE_REQUIRED'
     scope=p.get('scope','ITEM').strip().upper()
-    if scope not in ('ITEM','STYLE'):return 'INVALID_SCOPE'
+    if scope not in ('ITEM','PRODUCT','STYLE'):return 'INVALID_SCOPE'
+    if scope=='PRODUCT':
+        match=re.fullmatch(r'shopify_[A-Za-z]{2}_(\d+)_(\d+)',item)
+        if not match or match.group(1)!=str(p.get('shopify_product_id','')):
+            return 'PRODUCT_ID_MISMATCH'
     if scope=='STYLE':
         if norm(style) in DANGEROUS_STYLES:return 'GENERIC_STYLE_NOT_GLOBAL'
         if style_norm(style)!=style_norm(p.get('resolved_style')):return 'STYLE_SCOPE_MUST_MATCH_VERIFIED_STYLE'
@@ -94,7 +124,7 @@ def ingest(pending,existing_rules,history):
             if v!='WAITING_FOR_STAFF':p['status']=v
             remaining.append(p);stats[v]=stats.get(v,0)+1;continue
         new={'rule_key':key,'scope':p.get('scope','ITEM').strip().upper(),
-             'item_id':p['item_id'] if p.get('scope','ITEM').strip().upper()=='ITEM' else '',
+             'item_id':p['item_id'] if p.get('scope','ITEM').strip().upper() in ('ITEM','PRODUCT') else '',
              'style_key':style_norm(p.get('confirmed_style') or p.get('resolved_style')),
              'confirmed_style':p.get('confirmed_style') or p.get('resolved_style'),
              'confirmed_material':normalize_material(p['confirmed_material']),
@@ -193,6 +223,27 @@ def sync(out,spreadsheet_id=None,local_only=False):
         raise ValueError('Missing Hoodie Shopify evidence; refusing destructive audit rebuild')
     if needs_shirt and not (out/'shirt_jersey_style_evidence.csv').exists():
         raise ValueError('Missing Shirt/Jersey Shopify evidence; refusing destructive audit rebuild')
+    # Fail closed when a PRODUCT-scoped approval conflicts with sibling data.
+    for r in pending:
+        if r.get('status','').strip().upper() in ('APPROVE','CONFIRMED') and r.get('scope','').strip().upper()=='PRODUCT':
+            pid=r.get('shopify_product_id','')
+            siblings=[x for x in by_id.values() if str(x.get('shopify_product_id',''))==pid]
+            styles={style_norm(x.get('style_resolved') or x.get('variant_style') or '') for x in siblings}
+            known={norm(x.get('approved_material') or x.get('current_material')) for x in siblings if x.get('approved_material') or x.get('current_material')}
+            if len(styles)!=1 or (len(known)>0 and known!={norm(r.get('confirmed_material'))}):
+                raise ValueError('PRODUCT_MATERIAL_SCOPE_CONFLICT: '+pid)
+            if any(x.get('shopify_status')!='SHOPIFY_VERIFIED' for x in siblings):
+                raise ValueError('PRODUCT_MATERIAL_SHOPIFY_UNVERIFIED: '+pid)
+    # Existing ITEM overrides must never silently disagree with a new product-wide rule.
+    for r in pending:
+        if r.get('status','').strip().upper() in ('APPROVE','CONFIRMED') and r.get('scope','').strip().upper()=='PRODUCT':
+            pid=r.get('shopify_product_id','')
+            for key_rule in approved:
+                if key_rule.get('scope')!='ITEM':continue
+                item=key_rule.get('item_id','')
+                m=re.fullmatch(r'shopify_[A-Za-z]{2}_(\d+)_\d+',item)
+                if m and m.group(1)==pid and norm(key_rule.get('confirmed_material'))!=norm(r.get('confirmed_material')):
+                    raise ValueError('EXISTING_ITEM_MATERIAL_CONFLICT: '+pid)
     remaining,rules,hist,stats=ingest(pending,approved,history)
     # Persist history + rules BEFORE clearing Pending; restart is idempotent.
     if local_only:

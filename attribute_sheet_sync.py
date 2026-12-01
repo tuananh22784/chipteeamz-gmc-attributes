@@ -223,16 +223,50 @@ def build_pending(rows,attribute,old=(),rules=(),evidence=None):
                'confirmed_value':prior.get('confirmed_value',''),'staff_note':prior.get('staff_note',''),
                'status':prior.get('status') or 'PENDING','validation_message':prior.get('validation_message','')}
         group[key]=entry
-    return list(group.values())
+    tasks=list(group.values())
+    if attribute=='PATTERN':
+        tasks=group_pattern_pending(tasks)
+    return tasks
+
+def group_pattern_pending(tasks):
+    from pattern_group_queue import group_records
+    bypid={r['product_id']:r for r in tasks}
+    result=[]
+    for grp in group_records(tasks):
+        pids=grp['product_ids'].split('|')
+        if len(pids)==1:
+            result.append(bypid[pids[0]]);continue
+        members=[bypid[pid] for pid in pids]
+        # Never hide an already completed or edited staff decision behind an aggregate row.
+        if any(x.get('status','PENDING').upper() not in ('','PENDING') or x.get('confirmed_value') or x.get('staff_note') for x in members):
+            result.extend(members);continue
+        base=dict(members[0])
+        base['product_id']='|'.join(pids)
+        base['scope']='PRODUCT_GROUP'
+        base['variant_options']='Grouped product IDs: '+base['product_id']
+        base['product_title']=grp['example_titles'][:24000]
+        base['evidence_source']='PRODUCT_GROUP: '+grp['design_code']
+        result.append(base)
+    return result
 
 def key_of(p):
     a=p.get('attribute','').upper(); s=p.get('scope','').upper()
     if a=='COLOR':return 'COLOR:ITEM:'+p.get('item_id','')
+    if s=='PRODUCT_GROUP':return 'PATTERN:GROUP:'+p.get('product_id','')
     return 'PATTERN:PRODUCT:'+p.get('product_id','')
 
 def validate(p,source):
     a=p.get('attribute','').upper(); s=p.get('scope','').upper()
-    if a not in ATTRIBUTES or s!=('ITEM' if a=='COLOR' else 'PRODUCT'):return 'INVALID_SCOPE_OR_ATTRIBUTE'
+    if a not in ATTRIBUTES or (s!=('ITEM' if a=='COLOR' else 'PRODUCT') and not (a=='PATTERN' and s=='PRODUCT_GROUP')):return 'INVALID_SCOPE_OR_ATTRIBUTE'
+    if s=='PRODUCT_GROUP':
+        ids=p.get('product_id','').split('|')
+        if len(ids)<2 or len(ids)!=len(set(ids)) or any(not q.isdigit() for q in ids):return 'INVALID_GROUP_IDS'
+        if not source or source.get('shopify_product_id')!=ids[0] or source.get('shopify_variant_id')!=p.get('variant_id'):return 'INVALID_IMMUTABLE_IDS'
+        status=p.get('status','').strip().upper()
+        if status not in ('APPROVE','NOT_APPLICABLE'):return 'WAITING_FOR_STAFF'
+        value=str(p.get('confirmed_value','')).strip()
+        if status=='APPROVE' and (not value or norm(value) in AMBIGUOUS or not SAFE_PATTERN.fullmatch(value)):return 'INVALID_VALUE'
+        return 'VALID'
     if not source or source.get('shopify_product_id')!=p.get('product_id') or source.get('shopify_variant_id')!=p.get('variant_id'):
         return 'INVALID_IMMUTABLE_IDS'
     status=p.get('status','').strip().upper()
@@ -255,6 +289,18 @@ def ingest(pending,rules,history,by_id):
             remaining.append(p);counts[why]=counts.get(why,0)+1;continue
         a=p['attribute'].upper();status=p['status'].upper();key=key_of(p)
         value='NOT_APPLICABLE' if status=='NOT_APPLICABLE' else p['confirmed_value'].strip()
+        if p.get('scope')=='PRODUCT_GROUP':
+            keys=['PATTERN:PRODUCT:'+pid for pid in p['product_id'].split('|')]
+            if any(existing.get(k) and norm(existing[k].get('confirmed_value'))!=norm(value) for k in keys):
+                p['validation_message']='RULE_CONFLICT';remaining.append(p);counts['RULE_CONFLICT']=counts.get('RULE_CONFLICT',0)+1;continue
+            for pid,k in zip(p['product_id'].split('|'),keys):
+                if k not in existing:
+                    rule={'rule_key':k,'attribute':'PATTERN','scope':'PRODUCT','item_id':'','product_id':pid,'confirmed_value':value,'source':'GOOGLE_SHEETS_STAFF_GROUP','approved_at':stamp}
+                    existing[k]=rule;newrules.append(rule)
+                if not any(h.get('rule_key')==k for h in history+newhistory):
+                    newhistory.append({**p,'product_id':pid,'rule_key':k,'processed_at':stamp})
+            counts['APPROVED']=counts.get('APPROVED',0)+1
+            continue
         old=existing.get(key)
         if old and norm(old['confirmed_value'])!=norm(value):
             p['validation_message']='RULE_CONFLICT';remaining.append(p);counts['RULE_CONFLICT']=counts.get('RULE_CONFLICT',0)+1;continue
@@ -379,6 +425,26 @@ def init_tabs(sheet):
         fields=PENDING_FIELDS if t.startswith('Pending_') else RULE_FIELDS if t==TAB_RULES else HISTORY_FIELDS
         sheet.set_tab(t,[],fields)
 
+def configure_employee_tab_visibility(sheet):
+    """Keep three employee tabs visible; preserve legacy/admin tables (hidden, never deleted)."""
+    info=sheet.call('GET','?fields=sheets.properties(sheetId,title,hidden)')
+    visible={'Pending_Material','Pending_Color','Pending_Pattern'}
+    internal={'Approved_Rules','History','Approved_Attributes','Attribute_History',
+              'Review_Material_Product','Review_Pattern_Queue'}
+    sheets=[x['properties'] for x in info.get('sheets',[])]
+    requests=[]
+    for entry in sheets:
+        title=entry['title']
+        target=True if title in internal else False if title in visible else None
+        if target is not None and bool(entry.get('hidden',False))!=target:
+            requests.append({'updateSheetProperties':{
+                'properties':{'sheetId':entry['sheetId'],'hidden':target},
+                'fields':'hidden'}})
+    if requests:
+        # Unhide employee tabs first; Sheets requires at least one visible tab.
+        requests.sort(key=lambda r: r['updateSheetProperties']['properties']['hidden'])
+        sheet.call('POST',':batchUpdate',json={'requests':requests})
+
 def sync(out,sheet_id=None,local=False):
     out=Path(out);audit=out/'audit.csv'
     rows=load_csv(audit);by_id={r['id']:r for r in rows}
@@ -389,6 +455,7 @@ def sync(out,sheet_id=None,local=False):
     else:
         sheet=GoogleSheets(sheet_id or os.environ.get('MATERIAL_SHEET_ID') or os.environ['ATTRIBUTE_SHEET_ID'])
         init_tabs(sheet)
+        configure_employee_tab_visibility(sheet)
         def read(name):return sheet.get_tab(name,PENDING_FIELDS if name.startswith('Pending_') else RULE_FIELDS if name==TAB_RULES else HISTORY_FIELDS)
         def write(name,vals,cols):sheet.set_tab(name,vals,cols)
     rules=read(TAB_RULES);hist=read(TAB_HISTORY)
@@ -401,6 +468,26 @@ def sync(out,sheet_id=None,local=False):
         # Validate IDs against immutable source before writing any rule.
         for p in old:
             if p.get('item_id') not in by_id:raise ValueError('Unknown pending item ID: '+p.get('item_id',''))
+        if a=='PATTERN':
+            from pattern_group_queue import group_records
+            # Rebuild current group memberships from immutable product rows, not staff-edited group cells.
+            original_products=build_pending(rows,'PATTERN',[],rules,evidence_map(out))
+            expected={x['product_id']:x for x in original_products if x.get('scope')=='PRODUCT_GROUP'}
+            for p in old:
+                if p.get('scope')=='PRODUCT_GROUP' and p.get('status','').upper() in ('APPROVE','NOT_APPLICABLE'):
+                    canonical=expected.get(p.get('product_id'))
+                    if not canonical:
+                        # Crash recovery: product rules may have been appended before the queue row was removed.
+                        ids=p.get('product_id','').split('|')
+                        val='NOT_APPLICABLE' if p.get('status','').upper()=='NOT_APPLICABLE' else str(p.get('confirmed_value','')).strip()
+                        stored={r.get('rule_key'):r for r in rules}
+                        complete=bool(val and len(ids)>1 and len(ids)==len(set(ids))) and all(
+                            stored.get('PATTERN:PRODUCT:'+pid) and
+                            norm(stored['PATTERN:PRODUCT:'+pid].get('confirmed_value'))==norm(val)
+                            for pid in ids)
+                        if not complete:raise ValueError('PATTERN_GROUP_CHANGED: '+p.get('product_id',''))
+                    elif canonical.get('product_title')!=p.get('product_title') or canonical.get('item_id')!=p.get('item_id'):
+                        raise ValueError('PATTERN_GROUP_CHANGED: '+p.get('product_id',''))
         tail,rules,hist,count=ingest(old,rules,hist,by_id)
         rest[a]=tail;stats[a]={'pending_before':len(old),**count}
     # Persist rules and history before removing pending rows. Retry idempotently.

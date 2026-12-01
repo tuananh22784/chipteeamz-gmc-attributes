@@ -1,0 +1,12 @@
+Committed page 1 unique items 1 complete False
+Committed page 2 unique items 2 complete True
+Committed page 1 unique items 1 complete False
+Committed page 2 unique items 2 complete True
+----------------------------------------------------------------------
+Ran 144 tests in 0.125s
+
+OK
+Hoodie descriptions targeted: 3
+Verified cotton: 1
+Verified non-cotton: 1
+Description missing/unverified: 1

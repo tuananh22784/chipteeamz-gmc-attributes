@@ -1,0 +1,10 @@
+{
+  "input_queue_rows": 3620,
+  "review_queue_rows_with_nbt914_separate": 3627,
+  "nbt914_product_ids": 8,
+  "nbt914_group_rows": 8,
+  "unique_product_ids_preserved": 3741,
+  "grouped_product_count": 111,
+  "redundant_rows_saved": 114,
+  "live_sheet_modified": false
+}

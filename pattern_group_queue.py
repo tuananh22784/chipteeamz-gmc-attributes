@@ -12,6 +12,8 @@ from attribute_sheet_sync import GoogleSheets,append_only,RULE_FIELDS,HISTORY_FI
 from material_sheet_sync import load_csv,export_csv
 
 TAB='Review_Pattern_Queue'
+# Owner requested separate staff review for these codes; do not cross-merge products.
+STAFF_REVIEW_ONLY_CODES={'NBT914'}
 FIELDS=['group_id','design_code','product_count','product_ids','example_titles','item_ids','scope','confirmed_value','staff_note','status','validation_message']
 CODE=re.compile(r'(?<![A-Za-z0-9])([A-Za-z]{2,6}\d{3,6})(?!\d)')
 STOP={'shirt','shirts','polo','jersey','jerseys','sleeve','sleeves','long','short','men','mens','women','womens','woman','man','custom','personalized','for','the','and','in','with','size','upf','shirt','tshirt','tee','hoodie','zip','quarter','bowling','fishing','hunting','golf','darts','billiard','billiards','biker','design','team','ladies','kids','kid','blue','red','green','black','white','pink','yellow','purple','navy','grey','gray'}
@@ -24,6 +26,20 @@ def title_tokens(title):
     return {w for w in re.findall(r'[a-z]{3,}',s.casefold()) if w not in STOP}
 
 def similar(a,b):
+    # Exact normalized product titles under the SAME design code are strong
+    # evidence even when only one descriptive artwork token survives STOP.
+    def base_title(t):
+        # GMC titles sometimes append ", <variant options>" after the design code.
+        # Compare only up to the last explicit design code for exact-title grouping.
+        t=t or ""
+        codes=list(CODE.finditer(t))
+        if codes:
+            t=t[:codes[-1].end()]
+        return re.sub(r"\s+", " ", t.casefold()).strip()
+    a_norm=base_title(a)
+    b_norm=base_title(b)
+    if a_norm and a_norm==b_norm:
+        return True
     x,y=title_tokens(a),title_tokens(b)
     return len(x&y)>=2 and len(x&y)/max(1,len(x|y))>=0.30
 
@@ -87,7 +103,7 @@ def group_records(pending):
     bycode=defaultdict(list)
     for pid,r in byprod.items():
         codes=design_codes(r.get('product_title',''))
-        if len(codes)==1:bycode[codes[0]].append(pid)
+        if len(codes)==1 and codes[0] not in STAFF_REVIEW_ONLY_CODES:bycode[codes[0]].append(pid)
     claimed=set();groups=[]
     for code in sorted(bycode):
         ps=sorted(bycode[code]);clusters=[]
@@ -124,6 +140,9 @@ def process_group_approvals(existing,desired,product_rows,rule_rows,hist_rows):
     Fail closed on conflicts. Returns queue + append-only rule/history deltas.
     """
     desired_map={g['group_id']:g for g in desired}
+    if len(desired_map)!=len(desired):raise ValueError('DUPLICATE_DESIRED_GROUP_KEYS')
+    seen_existing=[g.get('group_id','') for g in existing]
+    if len(set(seen_existing))!=len(seen_existing):raise ValueError('DUPLICATE_EXISTING_GROUP_KEYS')
     rules={r['rule_key']:r for r in rule_rows if r.get('rule_key')}
     new_rules=[];new_hist=[];done=set();now=datetime.datetime.now(datetime.timezone.utc).isoformat()
     for o in existing:
@@ -137,6 +156,8 @@ def process_group_approvals(existing,desired,product_rows,rule_rows,hist_rows):
                 raise ValueError('GROUP_MEMBERSHIP_CHANGED '+key)
         state=o.get('status','').strip().upper()
         if state not in ('APPROVE','NOT_APPLICABLE'):continue
+        if str(o.get('example_titles',''))!=str(wanted.get('example_titles','')):
+            raise ValueError('GROUP_ARTWORK_TITLE_CHANGED '+key)
         val='NOT_APPLICABLE' if state=='NOT_APPLICABLE' else o.get('confirmed_value','').strip()
         if val!='NOT_APPLICABLE' and (norm(val) in AMBIGUOUS or not SAFE_PATTERN.fullmatch(val)):
             raise ValueError('INVALID_GROUP_PATTERN '+key)
@@ -150,15 +171,18 @@ def process_group_approvals(existing,desired,product_rows,rule_rows,hist_rows):
             if previous and norm(previous.get('confirmed_value'))!=norm(val):raise ValueError('STAFF_RULE_CONFLICT '+k)
         for pid in ids:
             k='PATTERN:PRODUCT:'+pid
-            if k in rules:continue
             exemplar=product_rows[pid]
-            rule={'rule_key':k,'attribute':'PATTERN','scope':'PRODUCT','item_id':'','product_id':pid,
-                  'confirmed_value':val,'source':'GOOGLE_SHEETS_DESIGN_GROUP','approved_at':now}
-            rules[k]=rule;new_rules.append(rule)
-            hist={f:exemplar.get(f,'') for f in PENDING_FIELDS}
-            hist.update({'status':state,'confirmed_value':val,'staff_note':o.get('staff_note',''),
-                         'rule_key':k,'processed_at':now})
-            if not any(h.get('rule_key')==k for h in hist_rows+new_hist):new_hist.append(hist)
+            if k not in rules:
+                rule={'rule_key':k,'attribute':'PATTERN','scope':'PRODUCT','item_id':'','product_id':pid,
+                      'confirmed_value':val,'source':'GOOGLE_SHEETS_DESIGN_GROUP','approved_at':now}
+                rules[k]=rule;new_rules.append(rule)
+            # A retry after a crash between Approved_Attributes and History writes
+            # must restore missing history even when the rule is already present.
+            if not any(h.get('rule_key')==k for h in hist_rows+new_hist):
+                hist={f:exemplar.get(f,'') for f in PENDING_FIELDS}
+                hist.update({'status':state,'confirmed_value':val,'staff_note':o.get('staff_note',''),
+                             'rule_key':k,'processed_at':now})
+                new_hist.append(hist)
         done.add(key)
     remaining=[]
     for o in existing:
@@ -172,6 +196,34 @@ def process_group_approvals(existing,desired,product_rows,rule_rows,hist_rows):
             for f in ('confirmed_value','staff_note','status','validation_message'):g[f]=old.get(f,'')
         remaining.append(g)
     return remaining,new_rules,new_hist,len(done)
+
+def recover_group_history(rule_rows,hist_rows,pending_rows):
+    """Repair interrupted Sheets sync: a group rule was appended but its
+    corresponding History row was not. Use the durable rule as authority.
+    Never recreate a rule or change the approved material/pattern value.
+    """
+    seen={h.get('rule_key') for h in hist_rows if h.get('rule_key')}
+    byproduct={str(p['product_id']):p for p in normalized_pattern_pending(pending_rows)}
+    repairs=[]
+    now=datetime.datetime.now(datetime.timezone.utc).isoformat()
+    for rule in rule_rows:
+        key=rule.get('rule_key','')
+        if rule.get('source')!='GOOGLE_SHEETS_DESIGN_GROUP' or key in seen:
+            continue
+        if rule.get('attribute')!='PATTERN' or rule.get('scope')!='PRODUCT':
+            raise ValueError('INVALID_DURABLE_GROUP_RULE '+key)
+        pid=str(rule.get('product_id',''))
+        if key!='PATTERN:PRODUCT:'+pid or not pid.isdigit():
+            raise ValueError('INVALID_DURABLE_GROUP_RULE '+key)
+        exemplar=byproduct.get(pid,{})
+        row={f:exemplar.get(f,'') for f in PENDING_FIELDS}
+        val=rule.get('confirmed_value','')
+        row.update({'product_id':pid,'attribute':'PATTERN','scope':'PRODUCT',
+                    'confirmed_value':val,'status':'NOT_APPLICABLE' if val=='NOT_APPLICABLE' else 'APPROVE',
+                    'staff_note':(str(row.get('staff_note',''))+' [RECOVERED_FROM_APPROVED_RULE]').strip(),
+                    'rule_key':key,'processed_at':now})
+        repairs.append(row);seen.add(key)
+    return repairs
 
 def run(out,local=False,sheet_id=None):
     out=Path(out); pending_path=out/'Pending_Pattern.csv'
@@ -197,6 +249,8 @@ def run(out,local=False,sheet_id=None):
     wanted=group_records([p for p in normalized if p['product_id'] not in covered])
     bypid={p['product_id']:p for p in normalized}
     remaining,new_rules,newhist,approved=process_group_approvals(previous,wanted,bypid,rules,hist)
+    recovered_hist=recover_group_history(rules,hist+newhist,normalized)
+    newhist.extend(recovered_hist)
     if local:
         export_csv(out/(TAB+'.csv'),remaining,FIELDS)
         export_csv(out/'Approved_Attributes.csv',rules+new_rules,RULE_FIELDS)
@@ -215,7 +269,7 @@ def run(out,local=False,sheet_id=None):
              'multi_product_groups':sum(int(g['product_count'])>1 for g in remaining),
              'products_in_multi_product_groups':sum(int(g['product_count']) for g in remaining if int(g['product_count'])>1),
              'redundant_review_rows_saved':len(pending)-len(remaining),
-             'approved_groups_this_run':approved,'product_rules_created':len(new_rules), 'gmc_write':False}
+             'approved_groups_this_run':approved,'product_rules_created':len(new_rules), 'history_rows_recovered':len(recovered_hist), 'gmc_write':False}
     (out/'pattern_group_review_summary.json').write_text(json.dumps(summary,indent=2,ensure_ascii=False),encoding='utf-8')
     return summary
 

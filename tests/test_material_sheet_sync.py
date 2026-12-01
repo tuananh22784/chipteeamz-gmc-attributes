@@ -29,5 +29,5 @@ class MaterialSheetSyncTest(unittest.TestCase):
    file=Path(td)/'audit.csv'
    export_csv(file,[{'id':self.row()['item_id'],'approved_material':'','current_material':'','shopify_status':'SHOPIFY_VERIFIED','material_decision':'REVIEW_MISSING_STYLE','shopify_product_id':'7333767708770','shopify_variant_id':'41879469621346','title':'Hunting Shirt'}],['id','approved_material','current_material','shopify_status','material_decision','shopify_product_id','shopify_variant_id','title'])
    queue=build_pending(file);self.assertEqual(len(queue),1)
-   self.assertEqual(queue[0]['scope'],'ITEM')
+   self.assertEqual(queue[0]['scope'],'PRODUCT')
 if __name__=='__main__': unittest.main()

@@ -22,7 +22,7 @@ def create(audit,dest):
     for c in row:
      if fields[c.column-1] in ('scope','confirmed_style','confirmed_material','staff_note','status'):
       c.fill=PatternFill('solid',fgColor='FFF2CC')
-   dv=DataValidation(type='list',formula1='"ITEM,STYLE"');ws.add_data_validation(dv);dv.add(f'I2:I100000')
+   dv=DataValidation(type='list',formula1='"ITEM,PRODUCT,STYLE"');ws.add_data_validation(dv);dv.add(f'I2:I100000')
    st=DataValidation(type='list',formula1='"PENDING,APPROVE"');ws.add_data_validation(st);st.add(f'M2:M100000')
   ws.sheet_view.showGridLines=False
  book.save(dest)

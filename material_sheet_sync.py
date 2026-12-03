@@ -163,6 +163,27 @@ class GoogleSheets:
         # Replace values only, never delete a worksheet or its formatting.
         self.call('POST','/values/'+tab+'!A1:Z100000:clear',json={})
         self.call('PUT','/values/'+tab+'!A1?valueInputOption=RAW',json={'values':data})
+    def ensure_material_scope_dropdown(self):
+        """Keep live Sheets data-validation aligned with ITEM/PRODUCT/STYLE rules.
+
+        This updates ONLY Pending_Material column I (scope), not values, employee
+        edits, other columns, or the table's existing header/formatting.
+        """
+        metadata=self.call('GET','?fields=sheets(properties(sheetId,title,gridProperties(rowCount)))')
+        matched=[x['properties'] for x in metadata.get('sheets',[])
+                 if x.get('properties',{}).get('title')=='Pending_Material']
+        if len(matched)!=1:raise ValueError('Pending_Material tab missing or duplicated')
+        prop=matched[0]
+        n=int(prop.get('gridProperties',{}).get('rowCount',0))
+        if n<2:raise ValueError('Pending_Material has no data rows; check sheet grid')
+        self.call('POST',':batchUpdate',json={'requests':[{'setDataValidation':{
+            'range':{'sheetId':prop['sheetId'],'startRowIndex':1,'endRowIndex':n,
+                     'startColumnIndex':8,'endColumnIndex':9},
+            'rule':{'condition':{'type':'ONE_OF_LIST','values':[
+                {'userEnteredValue':'ITEM'}, {'userEnteredValue':'PRODUCT'},
+                {'userEnteredValue':'STYLE'}]},
+                    'strict':True,'showCustomUi':True}}}]})
+
     def verify_tabs(self):
         d=self.call('GET','?fields=sheets.properties.title')
         titles={x['properties']['title'] for x in d.get('sheets',[])}
@@ -204,6 +225,7 @@ def sync(out,spreadsheet_id=None,local_only=False):
     else:
         sheet=GoogleSheets(spreadsheet_id or os.environ['MATERIAL_SHEET_ID'])
         sheet.verify_tabs()
+        sheet.ensure_material_scope_dropdown()
         pending=sheet.get_tab('Pending_Material',PENDING_FIELDS)
         approved=sheet.get_tab('Approved_Rules',RULE_FIELDS)
         history=sheet.get_tab('History',HISTORY_FIELDS)

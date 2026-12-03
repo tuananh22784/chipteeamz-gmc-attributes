@@ -8,6 +8,7 @@ import argparse,csv,json,os,re,hashlib,datetime
 from pathlib import Path
 import requests
 from material_rules import normalized as style_norm
+from material_style_choices import style_candidates
 
 PENDING_FIELDS=['item_id','shopify_product_id','shopify_variant_id','product_title','variant_style','resolved_style','material_decision','review_reason','scope','confirmed_style','confirmed_material','staff_note','status']
 RULE_FIELDS=['rule_key','scope','item_id','style_key','confirmed_style','confirmed_material','source','approved_at']
@@ -184,6 +185,36 @@ class GoogleSheets:
                 {'userEnteredValue':'STYLE'}]},
                     'strict':True,'showCustomUi':True}}}]})
 
+    def ensure_material_style_dropdowns(self,pending):
+        """Refresh per-row J suggestions without altering employee-entered values.
+
+        Called AFTER Pending_Material is reconciled so Google Sheets row indices match.
+        Uses dropdown candidates only as hints, not an approval decision.
+        The allow-custom setting is important for genuinely unknown styles.
+        """
+        metadata=self.call('GET','?fields=sheets(properties(sheetId,title,gridProperties(rowCount)))')
+        match=[x['properties'] for x in metadata.get('sheets',[])
+               if x.get('properties',{}).get('title')=='Pending_Material']
+        if len(match)!=1:raise ValueError('Pending_Material missing or duplicated')
+        props=match[0];sid=props['sheetId'];grid=int(props.get('gridProperties',{}).get('rowCount',0))
+        if grid<len(pending)+1:raise ValueError('Pending_Material row count smaller than queue')
+        # Refresh only the validation rule in column J, never style cell values.
+        # Blank out stale suggestions for removed/changed rows within the grid.
+        req=[{'setDataValidation':{'range':{'sheetId':sid,'startRowIndex':1,
+             'endRowIndex':grid,'startColumnIndex':9,'endColumnIndex':10}}}]
+        for idx,row in enumerate(pending,1):
+            candidates=style_candidates(row)
+            if not candidates:continue  # Unknown subtype: manual verification required.
+            req.append({'setDataValidation':{
+                'range':{'sheetId':sid,'startRowIndex':idx,'endRowIndex':idx+1,
+                         'startColumnIndex':9,'endColumnIndex':10},
+                'rule':{'condition':{'type':'ONE_OF_LIST','values':[
+                    {'userEnteredValue':c} for c in candidates]},
+                    'strict':False,'showCustomUi':True}}})
+        # Avoid Google Sheets request-count or payload limits.
+        for start in range(0,len(req),100):
+            self.call('POST',':batchUpdate',json={'requests':req[start:start+100]})
+
     def verify_tabs(self):
         d=self.call('GET','?fields=sheets.properties.title')
         titles={x['properties']['title'] for x in d.get('sheets',[])}
@@ -283,7 +314,11 @@ def sync(out,spreadsheet_id=None,local_only=False):
     rebuild(out)
     new_pending=build_pending(audit,remaining,rules)
     if local_only:export_csv(out/'Pending_Material.csv',new_pending,PENDING_FIELDS)
-    else:reconcile_material_pending(sheet,pending,new_pending)
+    else:
+        reconcile_material_pending(sheet,pending,new_pending)
+        # Re-read live queue: existing rows can have moved after reconciliation.
+        live=sheet.get_tab('Pending_Material',PENDING_FIELDS)
+        sheet.ensure_material_style_dropdowns(live)
     report={'pending_before':len(pending),'approved_rules':len(rules),'new_rules':len(rules)-len(approved),
             'pending_after':len(new_pending),'status':stats,'gmc_write':False}
     (out/'material_sheet_sync_summary.json').write_text(json.dumps(report,indent=2),encoding='utf-8')

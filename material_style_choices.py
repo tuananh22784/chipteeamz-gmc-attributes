@@ -17,9 +17,15 @@ def _phrase(source,phrase):
     return any(a[i:i+len(b)]==b for i in range(len(a)-len(b)+1))
 
 
-def style_candidates(row,rules=None,limit=7):
+def style_candidates(row,rules=None,limit=7,learned_styles=None):
     rules=rules if rules is not None else load_rules()
     preferred={}
+    learned_styles=learned_styles or {}
+    raw=normalized(row.get('variant_style'))
+    learned=learned_styles.get(raw)
+    if learned and normalized(learned) in rules:
+        # Display a staff-learned candidate first, never auto-select it.
+        preferred[rules[normalized(learned)]['style']]=200
     # Approved canonical spelling, NEVER unconstrained guess.
     for field,weight in (('variant_style',120),('resolved_style',100)):
         value=str(row.get(field) or '').strip()

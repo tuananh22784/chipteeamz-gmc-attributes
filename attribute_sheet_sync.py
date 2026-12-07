@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse,csv,datetime,html,json,os,re
 from pathlib import Path
 from material_sheet_sync import GoogleSheets,load_csv,export_csv
+from staff_learning import valid_staff_value,report as learning_report,hint as learning_hint
 from engine import color_mentions,description_pattern_candidates,PATTERNS,plain,is_missing_color
 from color_title_rules import apply_title_color
 from pattern_title_description_rules import apply_pattern_fallback
@@ -196,7 +197,7 @@ def reconcile_legacy_pattern_source(rows,evidence):
                        'shopify_evidence_verified':bool(valid)})
     return report
 
-def build_pending(rows,attribute,old=(),rules=(),evidence=None):
+def build_pending(rows,attribute,old=(),rules=(),evidence=None,learned=None):
     evidence=evidence or {}
     previous={r['item_id']:r for r in old if r.get('item_id')}
     saved={r['rule_key']:r for r in rules}
@@ -215,6 +216,11 @@ def build_pending(rows,attribute,old=(),rules=(),evidence=None):
         # Pattern is product-level, one task per product, even if multiple variant IDs.
         if key in group:continue
         suggested,proof,src=candidate(r,attribute,evidence.get(item))
+        learned_suggestion=learning_hint(r,attribute,learned or {})
+        if learned_suggestion and not suggested:
+            suggested=learned_suggestion['value']
+            proof='Employee-approved matching title/variant from %d independent products; SUGGESTION ONLY'%learned_suggestion['independent_products']
+            src='STAFF_LEARNED_SUGGESTION_ONLY'
         prior=previous.get(item,{})
         entry={'item_id':item,'product_id':pid,'variant_id':vid,'product_title':r.get('title',''),
                'variant_options':r.get('variant_options',''),'attribute':attribute,
@@ -263,19 +269,20 @@ def validate(p,source):
         if len(ids)<2 or len(ids)!=len(set(ids)) or any(not q.isdigit() for q in ids):return 'INVALID_GROUP_IDS'
         if not source or source.get('shopify_product_id')!=ids[0] or source.get('shopify_variant_id')!=p.get('variant_id'):return 'INVALID_IMMUTABLE_IDS'
         status=p.get('status','').strip().upper()
-        if status not in ('APPROVE','NOT_APPLICABLE'):return 'WAITING_FOR_STAFF'
+        if status not in ('APPROVE','NOT_APPLICABLE','INVALID_VALUE','MISSING_OR_GENERIC_VALUE'):return 'WAITING_FOR_STAFF'
         value=str(p.get('confirmed_value','')).strip()
-        if status=='APPROVE' and (not value or norm(value) in AMBIGUOUS or not SAFE_PATTERN.fullmatch(value)):return 'INVALID_VALUE'
+        if status!='NOT_APPLICABLE' and not valid_staff_value(value):return 'INVALID_VALUE'
         return 'VALID'
     if not source or source.get('shopify_product_id')!=p.get('product_id') or source.get('shopify_variant_id')!=p.get('variant_id'):
         return 'INVALID_IMMUTABLE_IDS'
     status=p.get('status','').strip().upper()
-    if status not in ('APPROVE','NOT_APPLICABLE'):return 'WAITING_FOR_STAFF'
+    if status not in ('APPROVE','NOT_APPLICABLE','INVALID_VALUE','MISSING_OR_GENERIC_VALUE'):return 'WAITING_FOR_STAFF'
     if status=='NOT_APPLICABLE':
         return 'VALID' if a=='PATTERN' else 'NA_NOT_ALLOWED_FOR_COLOR'
     value=str(p.get('confirmed_value','')).strip()
-    if not value or norm(value) in AMBIGUOUS:return 'MISSING_OR_GENERIC_VALUE'
-    if not (SAFE_COLOR if a=='COLOR' else SAFE_PATTERN).fullmatch(value):return 'INVALID_VALUE'
+    if norm(value) in AMBIGUOUS:return 'MISSING_OR_GENERIC_VALUE'
+    if not valid_staff_value(value):return 'INVALID_VALUE'
+    # Staff-approved terminology is authoritative; syntax safety was checked above.
     return 'VALID'
 
 def ingest(pending,rules,history,by_id):
@@ -499,7 +506,7 @@ def sync(out,sheet_id=None,local=False):
             original_products=build_pending(rows,'PATTERN',[],rules,evidence_map(out))
             expected={x['product_id']:x for x in original_products if x.get('scope')=='PRODUCT_GROUP'}
             for p in old:
-                if p.get('scope')=='PRODUCT_GROUP' and p.get('status','').upper() in ('APPROVE','NOT_APPLICABLE'):
+                if p.get('scope')=='PRODUCT_GROUP' and p.get('status','').upper() in ('APPROVE','NOT_APPLICABLE','INVALID_VALUE','MISSING_OR_GENERIC_VALUE'):
                     canonical=expected.get(p.get('product_id'))
                     if not canonical:
                         # Crash recovery: product rules may have been appended before the queue row was removed.
@@ -550,8 +557,9 @@ def sync(out,sheet_id=None,local=False):
     export_csv(out/'attribute_auto_approval_evidence.csv',changes,
                ['item_id','attribute','previous','new_value','qa_status','evidence','evidence_source','evidence_text','rule_id'])
     save_audit(out,rows);recompute_summaries(out,rows)
+    learned=learning_report(out,rows,rules)
     for a in ATTRIBUTES:
-        newly=build_pending(rows,a,rest[a],rules,evidence)
+        newly=build_pending(rows,a,rest[a],rules,evidence,learned=learned)
         if local:write(TAB_PENDING[a],newly,PENDING_FIELDS)
         else:reconcile_pending(sheet,TAB_PENDING[a],snapshots[a],newly,PENDING_FIELDS)
         stats[a]['pending_after']=len(newly)

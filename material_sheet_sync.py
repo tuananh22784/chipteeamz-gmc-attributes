@@ -9,6 +9,7 @@ from pathlib import Path
 import requests
 from material_rules import normalized as style_norm
 from material_style_choices import style_candidates
+from staff_learning import valid_staff_value,material_style_hints
 
 PENDING_FIELDS=['item_id','shopify_product_id','shopify_variant_id','product_title','variant_style','resolved_style','material_decision','review_reason','scope','confirmed_style','confirmed_material','staff_note','status']
 RULE_FIELDS=['rule_key','scope','item_id','style_key','confirmed_style','confirmed_material','source','approved_at']
@@ -84,21 +85,20 @@ def rule_key(p):
     return 'ITEM:'+p['item_id']
 
 def normalize_material(text):
+    """Preserve staff-approved composition verbatim; check transport safety only.
+
+    Do not infer global fabric rules from this value.
+    """
     s=' '.join(str(text or '').strip().split())
-    if len(s)>180 or not s:return ''
-    if not re.fullmatch(r'[A-Za-z0-9%.,+ /()&-]+',s):return ''
-    if s.lower() in ('yes','no','cotton?','polyester?','unknown','n/a','na','tbd','?'):return ''
-    # Require meaningful fabric name and either composition percentage or known cotton shorthand.
-    if not re.search(r'(?i)\b(cotton|polyester|spandex|nylon|rayon|linen|viscose|acrylic|wool|silk|elastane|polyamide)\b',s):return ''
-    perc=[int(n) for n in re.findall(r'(?<!\d)(\d{1,3})\s*%',s)]
-    if perc and sum(perc)!=100:return ''
-    if not perc and s.casefold() not in ('cotton','polyester','nylon','wool','silk','linen'):return ''
+    if not valid_staff_value(s) or s.casefold() in ('yes','no','other','none'):return ''
+    percentages=[int(x) for x in re.findall(r'(?<!\d)(\d{1,3})\s*%',s)]
+    if percentages and (sum(percentages)!=100 or any(x>100 for x in percentages)):return ''
     return s
 
 def validate_pending(p):
     item=p.get('item_id','').strip()
     if not re.fullmatch(r'shopify_[A-Za-z]{2}_\d+_\d+',item):return 'INVALID_ITEM_ID'
-    if p.get('status','').strip().upper() not in ('APPROVE','CONFIRMED'):return 'WAITING_FOR_STAFF'
+    if p.get('status','').strip().upper() not in ('APPROVE','CONFIRMED','INVALID_MATERIAL'):return 'WAITING_FOR_STAFF'
     material=normalize_material(p.get('confirmed_material'))
     if not material:return 'INVALID_MATERIAL'
     style=(p.get('confirmed_style') or p.get('resolved_style') or '').strip()
@@ -185,7 +185,7 @@ class GoogleSheets:
                 {'userEnteredValue':'STYLE'}]},
                     'strict':True,'showCustomUi':True}}}]})
 
-    def ensure_material_style_dropdowns(self,pending):
+    def ensure_material_style_dropdowns(self,pending,learned_styles=None):
         """Refresh per-row J suggestions without altering employee-entered values.
 
         Called AFTER Pending_Material is reconciled so Google Sheets row indices match.
@@ -203,7 +203,7 @@ class GoogleSheets:
         req=[{'setDataValidation':{'range':{'sheetId':sid,'startRowIndex':1,
              'endRowIndex':grid,'startColumnIndex':9,'endColumnIndex':10}}}]
         for idx,row in enumerate(pending,1):
-            candidates=style_candidates(row)
+            candidates=style_candidates(row,learned_styles=learned_styles)
             if not candidates:continue  # Unknown subtype: manual verification required.
             req.append({'setDataValidation':{
                 'range':{'sheetId':sid,'startRowIndex':idx,'endRowIndex':idx+1,
@@ -278,7 +278,7 @@ def sync(out,spreadsheet_id=None,local_only=False):
         raise ValueError('Missing Shirt/Jersey Shopify evidence; refusing destructive audit rebuild')
     # Fail closed when a PRODUCT-scoped approval conflicts with sibling data.
     for r in pending:
-        if r.get('status','').strip().upper() in ('APPROVE','CONFIRMED') and r.get('scope','').strip().upper()=='PRODUCT':
+        if r.get('status','').strip().upper() in ('APPROVE','CONFIRMED','INVALID_MATERIAL') and r.get('scope','').strip().upper()=='PRODUCT':
             pid=r.get('shopify_product_id','')
             siblings=[x for x in by_id.values() if str(x.get('shopify_product_id',''))==pid]
             styles={style_norm(x.get('style_resolved') or x.get('variant_style') or '') for x in siblings}
@@ -289,7 +289,7 @@ def sync(out,spreadsheet_id=None,local_only=False):
                 raise ValueError('PRODUCT_MATERIAL_SHOPIFY_UNVERIFIED: '+pid)
     # Existing ITEM overrides must never silently disagree with a new product-wide rule.
     for r in pending:
-        if r.get('status','').strip().upper() in ('APPROVE','CONFIRMED') and r.get('scope','').strip().upper()=='PRODUCT':
+        if r.get('status','').strip().upper() in ('APPROVE','CONFIRMED','INVALID_MATERIAL') and r.get('scope','').strip().upper()=='PRODUCT':
             pid=r.get('shopify_product_id','')
             for key_rule in approved:
                 if key_rule.get('scope')!='ITEM':continue
@@ -318,7 +318,8 @@ def sync(out,spreadsheet_id=None,local_only=False):
         reconcile_material_pending(sheet,pending,new_pending)
         # Re-read live queue: existing rows can have moved after reconciliation.
         live=sheet.get_tab('Pending_Material',PENDING_FIELDS)
-        sheet.ensure_material_style_dropdowns(live)
+        learned_styles,_=material_style_hints(list(by_id.values()),rules)
+        sheet.ensure_material_style_dropdowns(live,learned_styles=learned_styles)
     report={'pending_before':len(pending),'approved_rules':len(rules),'new_rules':len(rules)-len(approved),
             'pending_after':len(new_pending),'status':stats,'gmc_write':False}
     (out/'material_sheet_sync_summary.json').write_text(json.dumps(report,indent=2),encoding='utf-8')

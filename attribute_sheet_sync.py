@@ -445,6 +445,30 @@ def configure_employee_tab_visibility(sheet):
         requests.sort(key=lambda r: r['updateSheetProperties']['properties']['hidden'])
         sheet.call('POST',':batchUpdate',json={'requests':requests})
 
+def ensure_attribute_status_dropdowns(sheet):
+    """Upgrade existing live employee status dropdowns without rewriting cell values.
+
+    Column N is status (zero-based index 13) in both Color and Pattern.
+    Pattern permits NOT_APPLICABLE; Color deliberately does not.
+    """
+    metadata=sheet.call('GET','?fields=sheets(properties(sheetId,title,gridProperties(rowCount)))')
+    matched={p['title']:p for x in metadata.get('sheets',[])
+             for p in [x.get('properties',{})] if p.get('title') in TAB_PENDING.values()}
+    missing=set(TAB_PENDING.values())-set(matched)
+    if missing:raise ValueError('Missing employee status tab(s): '+','.join(sorted(missing)))
+    requests=[]
+    for attribute,tab in TAB_PENDING.items():
+        p=matched[tab];count=int(p.get('gridProperties',{}).get('rowCount',0))
+        if count<2:raise ValueError('Invalid grid size: '+tab)
+        choices=['PENDING','APPROVE']+(['NOT_APPLICABLE'] if attribute=='PATTERN' else [])
+        requests.append({'setDataValidation':{
+            'range':{'sheetId':p['sheetId'],'startRowIndex':1,'endRowIndex':count,
+                     'startColumnIndex':13,'endColumnIndex':14},
+            'rule':{'condition':{'type':'ONE_OF_LIST','values':[
+                {'userEnteredValue':v} for v in choices]},
+                    'strict':True,'showCustomUi':True}}})
+    sheet.call('POST',':batchUpdate',json={'requests':requests})
+
 def sync(out,sheet_id=None,local=False):
     out=Path(out);audit=out/'audit.csv'
     rows=load_csv(audit);by_id={r['id']:r for r in rows}
@@ -456,6 +480,7 @@ def sync(out,sheet_id=None,local=False):
         sheet=GoogleSheets(sheet_id or os.environ.get('MATERIAL_SHEET_ID') or os.environ['ATTRIBUTE_SHEET_ID'])
         init_tabs(sheet)
         configure_employee_tab_visibility(sheet)
+        ensure_attribute_status_dropdowns(sheet)
         def read(name):return sheet.get_tab(name,PENDING_FIELDS if name.startswith('Pending_') else RULE_FIELDS if name==TAB_RULES else HISTORY_FIELDS)
         def write(name,vals,cols):sheet.set_tab(name,vals,cols)
     rules=read(TAB_RULES);hist=read(TAB_HISTORY)

@@ -98,6 +98,38 @@ def material_style_hints(rows,material_rules=(),min_support=2):
                 hints[raw]=target;break
     return hints,conflicts
 
+def read_material_rules_snapshot(out):
+    """Require the material sync's exported, persistent-rule snapshot.
+
+    The runner executes material_sheet_sync.py first. Missing or corrupt output
+    means the two phases cannot be trusted to share the same approval state.
+    Never substitute an empty rule list silently.
+    """
+    path=Path(out)/'sheet_approved_rules.csv'
+    required={'rule_key','scope','item_id','style_key',
+              'confirmed_style','confirmed_material','source','approved_at'}
+    if not path.is_file():
+        raise RuntimeError('MATERIAL_RULE_SNAPSHOT_MISSING: '+str(path))
+    with path.open(newline='',encoding='utf-8-sig') as f:
+        reader=csv.DictReader(f)
+        if not required.issubset(set(reader.fieldnames or [])):
+            raise RuntimeError('MATERIAL_RULE_SNAPSHOT_SCHEMA_INVALID: '+str(path))
+        records=list(reader)
+    keys=[r['rule_key'] for r in records]
+    if any(not k for k in keys) or len(keys)!=len(set(keys)):
+        raise RuntimeError('MATERIAL_RULE_SNAPSHOT_DUPLICATE_OR_EMPTY_KEY')
+    # Check that a populated run did not accidentally read an older empty file.
+    summary_path=Path(out)/'material_sheet_sync_summary.json'
+    if not summary_path.is_file():
+        raise RuntimeError('MATERIAL_SYNC_SUMMARY_MISSING: '+str(summary_path))
+    with summary_path.open(encoding='utf-8') as f:
+        summary=json.load(f)
+    expected=summary.get('approved_rules')
+    if type(expected) is not int or expected!=len(records):
+        raise RuntimeError('MATERIAL_RULE_SNAPSHOT_COUNT_MISMATCH: '
+                           f'summary={expected},snapshot={len(records)}')
+    return records
+
 def report(out,rows,attr_rules,material_rules=()):
     learned,stats=build(rows,attr_rules,material_rules)
     material_hints,material_conflicts=material_style_hints(rows,material_rules)

@@ -557,7 +557,12 @@ def sync(out,sheet_id=None,local=False):
     export_csv(out/'attribute_auto_approval_evidence.csv',changes,
                ['item_id','attribute','previous','new_value','qa_status','evidence','evidence_source','evidence_text','rule_id'])
     save_audit(out,rows);recompute_summaries(out,rows)
-    learned=learning_report(out,rows,rules)
+    # Material sync runs first in this workflow and exports the rule snapshot from
+    # the durable Google Sheets Approved_Rules tab. Do not silently report zero
+    # rules when the persisted snapshot is missing or has unexpected columns.
+    from staff_learning import read_material_rules_snapshot
+    material_rules=read_material_rules_snapshot(out)
+    learned=learning_report(out,rows,rules,material_rules)
     for a in ATTRIBUTES:
         newly=build_pending(rows,a,rest[a],rules,evidence,learned=learned)
         if local:write(TAB_PENDING[a],newly,PENDING_FIELDS)

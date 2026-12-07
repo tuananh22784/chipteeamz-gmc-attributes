@@ -353,8 +353,14 @@ def augment(row,rules,evidence=None,shirt_evidence=None):
     product_rule=staff.get('PRODUCT:'+str(row.get('shopify_product_id','')))
     product_style=normalized(product_rule.get('confirmed_style','')) if product_rule else ''
     row_style=normalized(row.get('style_resolved') or row.get('variant_style') or '')
-    # Never spread Product Material to a different variant style or override ITEM.
-    if product_rule and row_style and row_style!=product_style:product_rule=None
+    # Employee-confirmed PRODUCT style is authoritative when the Shopify style
+    # is merely a generic audience/placeholder label (e.g. 'Women').
+    # Keep blocking substantive style disagreements, and never override ITEM.
+    # A generic row label does NOT become a global STYLE approval.
+    generic_row_styles={'women','woman','female','men','man','male','kids','kid',
+                        'unisex','shirt','shirts','jersey','jerseys','clothing','other'}
+    if product_rule and row_style and row_style!=product_style and row_style not in generic_row_styles:
+        product_rule=None
     rule=item_rule or product_rule or style_rule
     if rule and row.get('shopify_status')=='SHOPIFY_VERIFIED' and not row.get('current_material'):
         composition=rule['confirmed_material']

@@ -1,0 +1,92 @@
+name: GMC Approved Attributes - Supplemental Write Pilot
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'dry_run prepares plan; write_pilot writes limited approved products; verify_only reads GMC'
+        required: true
+        type: choice
+        options:
+          - dry_run
+          - verify_only
+          - write_pilot
+        default: dry_run
+      attribute:
+        description: 'Select approved attribute for this pilot'
+        type: choice
+        options:
+          - all
+          - color
+          - pattern
+          - material
+        default: all
+      limit:
+        description: 'Maximum distinct items in pilot (1-100; suggest 5)'
+        required: true
+        default: '5'
+      confirm_account:
+        description: 'For write_pilot/verify_only type exactly 535067632'
+        default: ''
+      linked_supplemental_confirmed:
+        description: 'I checked that the API supplemental source is linked and prioritized in Merchant Center'
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: gmc-v13-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  pilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Validate code
+        run: python -m unittest discover -s tests -q
+      - name: Restore latest synchronized approved rules and audit
+        uses: actions/cache/restore@v4
+        with:
+          path: out/
+          key: gmc-v13-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: |
+            gmc-v13-${{ github.ref_name }}-
+      - name: Run selected mode
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
+          MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
+          GMC_SUPPLEMENTAL_DATASOURCE: ${{ secrets.GMC_SUPPLEMENTAL_DATASOURCE }}
+          MODE: ${{ inputs.mode }}
+          ATTRIBUTE: ${{ inputs.attribute }}
+          LIMIT: ${{ inputs.limit }}
+          CONFIRM_ACCOUNT: ${{ inputs.confirm_account }}
+          LINKED: ${{ inputs.linked_supplemental_confirmed }}
+        run: |
+          set -euo pipefail
+          test -s out/audit.csv && test -s out/sheet_approved_rules.csv && test -s out/sheet_approved_attribute_rules.csv
+          test -n "$LIMIT" && [[ "$LIMIT" =~ ^[0-9]+$ ]] && [ "$LIMIT" -ge 1 ] && [ "$LIMIT" -le 100 ]
+          args=(--out out --limit "$LIMIT" --attribute "$ATTRIBUTE")
+          if [ "$MODE" = 'write_pilot' ] || [ "$MODE" = 'verify_only' ]; then
+            [ "$CONFIRM_ACCOUNT" = '535067632' ] && [ "$LINKED" = 'true' ]
+            test -n "$MERCHANT_SERVICE_ACCOUNT_JSON" && test -n "$GMC_SUPPLEMENTAL_DATASOURCE"
+            printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
+            chmod 600 merchant-credentials.json
+            trap 'rm -f merchant-credentials.json' EXIT
+            args+=(--confirm-account "$CONFIRM_ACCOUNT" --ack-linked)
+            if [ "$MODE" = 'write_pilot' ]; then args+=(--write); else args+=(--verify-only); fi
+          fi
+          python gmc_supplemental_writer.py "${args[@]}"
+      - name: Upload API write evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmc-supplemental-pilot-${{ github.run_id }}
+          path: |
+            out/gmc_write_plan.json
+            out/gmc_write_report.json
+          retention-days: 30

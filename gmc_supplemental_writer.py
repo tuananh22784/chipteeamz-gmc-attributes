@@ -112,6 +112,32 @@ def build_staff_plan(audit, attributes, materials):
     return sorted(plan, key=lambda x: x['id'])
 
 
+def apply_frozen_lock(plan, lock_path):
+    """Select exact frozen offers AND require identical attributes and rule provenance."""
+    lock = json.loads(Path(lock_path).read_text(encoding='utf-8'))
+    if lock.get('account') != ACCOUNT_DEFAULT:
+        raise ValueError('Frozen lock account mismatch')
+    entries = lock.get('items', [])
+    if not entries or len(entries) > 100:
+        raise ValueError('Frozen lock must contain 1-100 items')
+    by_id = {p['id']: p for p in plan}
+    if len(by_id) != len(plan):
+        raise ValueError('Duplicate offer in regenerated plan')
+    picked, seen = [], set()
+    for item in entries:
+        offer = item.get('id', '')
+        if offer in seen:
+            raise ValueError('Duplicate item in frozen lock')
+        seen.add(offer)
+        expected = by_id.get(offer)
+        if not expected:
+            raise ValueError('Locked offer is no longer eligible: ' + offer)
+        if expected != item:
+            raise ValueError('Locked offer has changed attributes or rule provenance: ' + offer)
+        picked.append(expected)
+    return picked
+
+
 def resource_id(p):
     raw = '~'.join((p['contentLanguage'], p['feedLabel'], p['offerId']))
     return base64.urlsafe_b64encode(raw.encode()).decode().rstrip('=')
@@ -198,6 +224,7 @@ def main():
     ap.add_argument('--verify', action='store_true')
     ap.add_argument('--verify-only', action='store_true')
     ap.add_argument('--attribute', choices=['all','color','pattern','material'], default='all')
+    ap.add_argument('--lock-file', default='')
     args = ap.parse_args()
     if not 1 <= args.limit <= 100:
         ap.error('--limit must be from 1 to 100')
@@ -205,7 +232,16 @@ def main():
     plan = build_staff_plan(rows_csv(out/'audit.csv'), rows_csv(out/'sheet_approved_attribute_rules.csv'), rows_csv(out/'sheet_approved_rules.csv'))
     if args.attribute != 'all':
         plan = [p for p in plan if args.attribute in p['productAttributes']]
-    (out/'gmc_write_plan.json').write_text(json.dumps({'count': len(plan), 'preview': plan[:args.limit]}, indent=2, ensure_ascii=False))
+    if args.write or args.verify_only:
+        if not args.lock_file:
+            ap.error('--lock-file is mandatory for write_pilot and verify_only')
+    if args.lock_file:
+        if args.attribute != 'all':
+            ap.error('Frozen pilot must use --attribute all to prevent partial changes')
+        plan = apply_frozen_lock(plan, args.lock_file)
+        if args.limit != len(plan):
+            ap.error('--limit must equal the frozen pilot item count')
+    (out/'gmc_write_plan.json').write_text(json.dumps({'count': len(plan), 'preview': plan[:args.limit], 'locked':bool(args.lock_file)}, indent=2, ensure_ascii=False))
     if args.write and args.verify_only:
         ap.error('--write and --verify-only cannot be combined')
     if args.write or args.verify_only:

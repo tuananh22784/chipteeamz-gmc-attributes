@@ -71,6 +71,8 @@ jobs:
           test -s out/audit.csv && test -s out/sheet_approved_rules.csv && test -s out/sheet_approved_attribute_rules.csv
           test -n "$LIMIT" && [[ "$LIMIT" =~ ^[0-9]+$ ]] && [ "$LIMIT" -ge 1 ] && [ "$LIMIT" -le 100 ]
           args=(--out out --limit "$LIMIT" --attribute "$ATTRIBUTE")
+          [ "$ATTRIBUTE" = 'all' ] && [ "$LIMIT" = '5' ]
+          args+=(--lock-file config/gmc_pilot_lock_20261208.json)
           if [ "$MODE" = 'write_pilot' ] || [ "$MODE" = 'verify_only' ]; then
             [ "$CONFIRM_ACCOUNT" = '535067632' ] && [ "$LINKED" = 'true' ]
             test -n "$MERCHANT_SERVICE_ACCOUNT_JSON" && test -n "$GMC_SUPPLEMENTAL_DATASOURCE"

@@ -1,1 +1,84 @@
-
+{
+  "account": "535067632",
+  "note": "Frozen pilot from user-approved dry-run, December 2026",
+  "items": [
+    {
+      "id": "shopify_US_10311886700642_50511590719586",
+      "offerId": "shopify_US_10311886700642_50511590719586",
+      "contentLanguage": "en",
+      "feedLabel": "US",
+      "productAttributes": {
+        "pattern": "Paint splatter"
+      },
+      "rule_keys": {
+        "PATTERN": [
+          "PATTERN:PRODUCT:10311886700642"
+        ]
+      }
+    },
+    {
+      "id": "shopify_US_10311887945826_50511595765858",
+      "offerId": "shopify_US_10311887945826_50511595765858",
+      "contentLanguage": "en",
+      "feedLabel": "US",
+      "productAttributes": {
+        "color": "Black;Red",
+        "pattern": "Red color"
+      },
+      "rule_keys": {
+        "COLOR": [
+          "COLOR:ITEM:shopify_US_10311887945826_50511595765858"
+        ],
+        "PATTERN": [
+          "PATTERN:PRODUCT:10311887945826"
+        ]
+      }
+    },
+    {
+      "id": "shopify_US_10314759667810_50528658554978",
+      "offerId": "shopify_US_10314759667810_50528658554978",
+      "contentLanguage": "en",
+      "feedLabel": "US",
+      "productAttributes": {
+        "color": "White",
+        "pattern": "Diamond Trellis;Crown"
+      },
+      "rule_keys": {
+        "COLOR": [
+          "COLOR:ITEM:shopify_US_10314759667810_50528658554978"
+        ],
+        "PATTERN": [
+          "PATTERN:PRODUCT:10314759667810"
+        ]
+      }
+    },
+    {
+      "id": "shopify_US_10315539480674_50532781490274",
+      "offerId": "shopify_US_10315539480674_50532781490274",
+      "contentLanguage": "en",
+      "feedLabel": "US",
+      "productAttributes": {
+        "color": "Grey, Yellow, Red"
+      },
+      "rule_keys": {
+        "COLOR": [
+          "COLOR:ITEM:shopify_US_10315539480674_50532781490274"
+        ]
+      }
+    },
+    {
+      "id": "shopify_US_10315757060194_50533606916194",
+      "offerId": "shopify_US_10315757060194_50533606916194",
+      "contentLanguage": "en",
+      "feedLabel": "US",
+      "productAttributes": {
+        "pattern": "Diagonal stripes"
+      },
+      "rule_keys": {
+        "PATTERN": [
+          "PATTERN:PRODUCT:10315757060194"
+        ]
+      }
+    }
+  ]
+}

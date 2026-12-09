@@ -1,4 +1,4 @@
-name: GMC Attributes Employee Google Sheets Sync (Read Only)
+name: GMC Attributes Employee Sync + Automatic GMC Write
 on:
   workflow_dispatch:
     inputs:
@@ -72,7 +72,25 @@ jobs:
           chmod 600 merchant-credentials.json
           trap 'rm -f merchant-credentials.json' EXIT
           python attribute_sheet_sync.py --out out
+      - name: Auto-write newly approved attributes and verify GMC (bounded)
+        id: gmc_auto
+        continue-on-error: true
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
+          MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
+          MATERIAL_SHEET_ID: ${{ secrets.MATERIAL_SHEET_ID }}
+          GMC_SUPPLEMENTAL_DATASOURCE: ${{ secrets.GMC_SUPPLEMENTAL_DATASOURCE }}
+        run: |
+          set -euo pipefail
+          test -s out/audit.csv && test -s out/sheet_approved_rules.csv && test -s out/sheet_approved_attribute_rules.csv
+          test -n "$MERCHANT_SERVICE_ACCOUNT_JSON" && test -n "$MATERIAL_SHEET_ID" && test -n "$GMC_SUPPLEMENTAL_DATASOURCE"
+          printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
+          chmod 600 merchant-credentials.json
+          trap 'rm -f merchant-credentials.json' EXIT
+          python gmc_auto_approved_sync.py --out out --account 535067632 --limit 25 --write
       - name: "Enrich employee queues: Shopify SKU first, GMC MPN fallback (read-only)"
+        id: sku_enrich
+        continue-on-error: true
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
           MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
@@ -101,6 +119,8 @@ jobs:
             out/material_sheet_sync_summary.json
             out/staff_mpn_sync_summary.json
             out/staff_sku_sync_summary.json
+            out/gmc_auto_summary.json
+            out/gmc_auto_results.json
             out/material_product_group_summary.json
             out/attribute_sheet_sync_summary.json
             out/staff_learning_summary.json
@@ -115,3 +135,8 @@ jobs:
             out/audit.csv
             out/summary.json
           retention-days: 14
+      - name: Surface failed daily automation steps
+        if: ${{ always() && (steps.gmc_auto.outcome == 'failure' || steps.sku_enrich.outcome == 'failure') }}
+        run: |
+          echo "Daily GMC automation requires attention. Download artifacts and inspect GMC_Verification_Errors."
+          exit 1

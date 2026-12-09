@@ -86,7 +86,7 @@ jobs:
           printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
           chmod 600 merchant-credentials.json
           trap 'rm -f merchant-credentials.json' EXIT
-          python gmc_staff_sku_sync.py --out out --limit 300 --mpn-limit 100
+          python gmc_staff_sku_sync.py --out out --limit 300 --mpn-limit 100 --rounds 4
       - name: Save audit snapshot
         if: success()
         uses: actions/cache/save@v4

@@ -72,7 +72,7 @@ jobs:
           chmod 600 merchant-credentials.json
           trap 'rm -f merchant-credentials.json' EXIT
           python attribute_sheet_sync.py --out out
-      - name: Enrich employee queues: Shopify SKU first, GMC MPN fallback (read-only)
+      - name: "Enrich employee queues: Shopify SKU first, GMC MPN fallback (read-only)"
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
           MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}

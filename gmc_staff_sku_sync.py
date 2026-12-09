@@ -61,7 +61,10 @@ def fetch_skus(item_ids,fetch=shopify_graphql):
 
 def read_queue(sheet,tab,first,second,base):
     rows=sheet.call('GET',f'/values/{tab}!A1:U100000').get('values',[])
-    if not rows or len(rows[0])<base or rows[0][0]!='item_id':
+    # Sheets values.get trims trailing empty cells. Material has only 13 source
+    # columns (A:M), while our enrichment starts at O, leaving N unused.
+    # A short header is therefore normal; never interpret it as a schema error.
+    if not rows or not rows[0] or rows[0][0]!='item_id':
         raise ValueError('Unexpected employee queue schema '+tab)
     headers=rows[0]
     # The original employee columns MUST remain fixed in the same positions.
@@ -69,6 +72,11 @@ def read_queue(sheet,tab,first,second,base):
     current=(headers[base:base+3]+['','',''])[:3]
     if current not in (['','',''],['MPN','Staff Code',''],expected):
         raise ValueError('Refusing to overwrite existing columns '+tab+': '+repr(current))
+    # Defend against data below an absent/truncated header. Repeated syncs may
+    # update only values previously generated for the same item ID.
+    allowed = {'MPN', 'Staff Code', 'SKU', ''}
+    if any(v and v not in allowed for v in current):
+        raise ValueError('Unexpected enrichment column headings '+tab)
     items=[str(row[0]).strip() for row in rows[1:] if row and str(row[0]).strip()]
     if len(items)!=len(set(items)):raise ValueError('Duplicate queued item ID '+tab)
     # The queue itself is contiguous, otherwise writing an aligned block is unsafe.

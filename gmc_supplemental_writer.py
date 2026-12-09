@@ -40,7 +40,7 @@ def product_key(row):
 
 
 def rule_matches(row, rule, attr):
-    if rule.get('attribute', '').upper() != attr or rule.get('source') != 'GOOGLE_SHEETS_STAFF':
+    if rule.get('attribute', '').upper() != attr or rule.get('source') not in ('GOOGLE_SHEETS_STAFF', 'GOOGLE_SHEETS_STAFF_GROUP'):
         return False
     scope = rule.get('scope', '').upper()
     if attr == 'COLOR':
@@ -71,7 +71,7 @@ def build_staff_plan(audit, attributes, materials):
         provenance = {}
         for attr in ('COLOR', 'PATTERN'):
             value = str(row.get('approved_' + attr.lower(), '')).strip()
-            if not value:
+            if not value or value == 'NOT_APPLICABLE':
                 continue
             matches = [r for r in rules[attr] if rule_matches(row, r, attr)]
             if not matches:

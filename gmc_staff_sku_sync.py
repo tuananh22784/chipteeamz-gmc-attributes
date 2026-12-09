@@ -4,7 +4,7 @@ Read-only to Shopify and Merchant Center. Only writes O:Q/P:R in employee
 queues; existing approval fields and persistent MPN cache are untouched.
 """
 from __future__ import annotations
-import argparse, json, os, re
+import argparse, json, os, re, time
 from pathlib import Path
 from live import shopify_graphql
 from material_sheet_sync import GoogleSheets
@@ -15,6 +15,30 @@ from gmc_staff_mpn_sync import (ACCOUNT, TABS, CACHE, CACHE_FIELDS, staff_code,
 SKU_CACHE='_Shopify_SKU_Index'
 SKU_FIELDS=['item_id','sku','lookup_status']
 ID_RX=re.compile(r'^shopify_[A-Za-z]{2}_(\d+)_(\d+)$')
+
+class QuotaSafeSheets:
+    """Retry Sheets quota 429 after a full minute; never hide other failures.
+
+    429 indicates a rejected operation, so retrying the same request is safe.
+    All writes use RAW and stable row blocks; no automatic retry for 5xx.
+    """
+    def __init__(self, sheet, sleep=time.sleep, max_retries=3):
+        self.sheet = sheet
+        self.sleep = sleep
+        self.max_retries = max_retries
+
+    def call(self, method, url, **kwargs):
+        for attempt in range(self.max_retries + 1):
+            try:
+                return self.sheet.call(method, url, **kwargs)
+            except RuntimeError as exc:
+                msg = str(exc)
+                is_quota = ('Sheets API 429:' in msg and
+                            ('RESOURCE_EXHAUSTED' in msg or 'Quota exceeded' in msg or '"code": 429' in msg))
+                if not is_quota or attempt == self.max_retries:
+                    raise
+                self.sleep(65 * (attempt + 1))
+
 QUERY='''query($ids:[ID!]!){nodes(ids:$ids){... on ProductVariant {
   __typename legacyResourceId sku product { legacyResourceId }
 }}}'''
@@ -211,11 +235,14 @@ def main():
     a=p.parse_args()
     credentials=os.environ['GOOGLE_APPLICATION_CREDENTIALS']
     if not Path(credentials).exists():raise FileNotFoundError('Missing service account credentials')
-    sheet=GoogleSheets(os.environ['MATERIAL_SHEET_ID'])
+    sheet=QuotaSafeSheets(GoogleSheets(os.environ['MATERIAL_SHEET_ID']))
     if not 1 <= a.rounds <= 5:raise ValueError('Rounds must be 1..5')
     client=MerchantClient.authorized()
     passes=[]
-    for _ in range(a.rounds):
+    for round_index in range(a.rounds):
+        if round_index:
+            # Per-user Sheets read quota resets approximately every minute.
+            time.sleep(65)
         result=run(sheet,client,os.environ.get('GMC_ACCOUNT_ID',ACCOUNT),a.limit,a.mpn_limit)
         passes.append({'new_shopify_lookups':result['new_shopify_lookups'],
                        'new_mpn_lookups':result['new_mpn_lookups'],

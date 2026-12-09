@@ -83,6 +83,20 @@ jobs:
             if [ "$MODE" = 'write_pilot' ]; then args+=(--write); else args+=(--verify-only); fi
           fi
           python gmc_supplemental_writer.py "${args[@]}"
+      - name: Record API verification errors in employee Google Sheet
+        if: ${{ always() && (inputs.mode == 'verify_only' || inputs.mode == 'write_pilot') }}
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
+          MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
+          MATERIAL_SHEET_ID: ${{ secrets.MATERIAL_SHEET_ID }}
+        run: |
+          set -euo pipefail
+          test -s out/gmc_write_report.json
+          test -n "$MERCHANT_SERVICE_ACCOUNT_JSON" && test -n "$MATERIAL_SHEET_ID"
+          printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
+          chmod 600 merchant-credentials.json
+          trap 'rm -f merchant-credentials.json' EXIT
+          python gmc_verification_errors.py --out out
       - name: Upload API write evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -91,4 +105,6 @@ jobs:
           path: |
             out/gmc_write_plan.json
             out/gmc_write_report.json
+            out/gmc_verification_errors.csv
+            out/gmc_verification_sheet_summary.json
           retention-days: 30

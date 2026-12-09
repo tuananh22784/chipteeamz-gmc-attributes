@@ -86,6 +86,28 @@ def read_queue(sheet,tab,first,second,base):
         raise ValueError('Blank row inside queue '+tab)
     return items
 
+def fair_order(queues):
+    """Round-robin across all three tabs, deduplicating by full item ID.
+
+    This avoids starving Pattern when Color and Material appear first.
+    """
+    tab_lists = [iter(v) for v in queues.values()]
+    result, seen = [], set()
+    while tab_lists:
+        active = []
+        for it in tab_lists:
+            try:
+                key = next(it)
+            except StopIteration:
+                continue
+            active.append(it)
+            if key not in seen:
+                result.append(key)
+                seen.add(key)
+        tab_lists = active
+    return result
+
+
 def run(sheet,merchant,account=ACCOUNT,limit=300,mpn_limit=100,shopify_fetch=shopify_graphql):
     if account!=ACCOUNT:raise ValueError('Unexpected merchant account')
     if not (1<=limit<=500 and 0<=mpn_limit<=500):raise ValueError('Invalid lookup limits')
@@ -93,7 +115,7 @@ def run(sheet,merchant,account=ACCOUNT,limit=300,mpn_limit=100,shopify_fetch=sho
     # Existing MPN cache remains compatible with V3.8.2, used for fallback only.
     ensure_cache(sheet)
     before={t:read_queue(sheet,t,a,b,n) for t,(a,b,n) in TABS.items()}
-    ordered=list(dict.fromkeys(x for v in before.values() for x in v))
+    ordered=fair_order(before)
     sku_cache=read_sku_cache(sheet)
     mpn_cache=read_cache(sheet)
     missing=[x for x in ordered if x not in sku_cache][:limit]
@@ -159,6 +181,19 @@ def run(sheet,merchant,account=ACCOUNT,limit=300,mpn_limit=100,shopify_fetch=sho
         requests.append({'setBasicFilter':{'filter':new_filter}})
     if requests:sheet.call('POST',':batchUpdate',json={'requests':requests})
     details={k:staff_code(sku_cache.get(k,{}).get('sku')) or staff_code(mpn_cache.get(k,{}).get('mpn')) for k in ordered}
+    tab_counts={}
+    for tab,keys in before.items():
+        tab_counts[tab]={
+            'rows':len(keys),
+            'sku_lookup_done':sum(k in sku_cache for k in keys),
+            'sku_staff_resolved':sum(bool(staff_code(sku_cache.get(k,{}).get('sku'))) for k in keys),
+            'mpn_lookup_done':sum(k in mpn_cache for k in keys),
+            'mpn_staff_resolved':sum(bool(not staff_code(sku_cache.get(k,{}).get('sku')) and staff_code(mpn_cache.get(k,{}).get('mpn'))) for k in keys),
+            'staff_unresolved':sum(not details[k] for k in keys),
+            'sku_lookup_pending':sum(k not in sku_cache for k in keys),
+            'mpn_fallback_pending':sum(k in sku_cache and not staff_code(sku_cache[k].get('sku')) and k not in mpn_cache for k in keys),
+            'mpn_missing_or_invalid':sum(k in mpn_cache and not staff_code(mpn_cache[k].get('mpn')) and not staff_code(sku_cache.get(k,{}).get('sku')) for k in keys)
+        }
     return {'account':account,'mode':'SKU_FIRST_MPN_FALLBACK','unique_pending':len(ordered),
             'new_shopify_lookups':len(new_sku),'new_mpn_lookups':len(new_mpn),
             'shopify_cached':len(sku_cache),'mpn_cached':len(mpn_cache),
@@ -166,17 +201,28 @@ def run(sheet,merchant,account=ACCOUNT,limit=300,mpn_limit=100,shopify_fetch=sho
             'staff_unresolved':sum(not v for v in details.values()),
             'staff_codes':sorted({v for v in details.values() if v}),
             'errors':fetch_errors,'gmc_write':False,'shopify_write':False,
-            'tabs':{k:len(v) for k,v in before.items()}}
+            'tabs':{k:len(v) for k,v in before.items()},'tab_details':tab_counts,'incomplete':any(v['staff_unresolved'] for v in tab_counts.values())}
 
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--out',default='out');p.add_argument('--limit',type=int,default=300)
     p.add_argument('--mpn-limit',type=int,default=100)
+    p.add_argument('--rounds',type=int,default=1,help='Number of bounded lookup passes, maximum 5')
     a=p.parse_args()
     credentials=os.environ['GOOGLE_APPLICATION_CREDENTIALS']
     if not Path(credentials).exists():raise FileNotFoundError('Missing service account credentials')
     sheet=GoogleSheets(os.environ['MATERIAL_SHEET_ID'])
-    result=run(sheet,MerchantClient.authorized(),os.environ.get('GMC_ACCOUNT_ID',ACCOUNT),a.limit,a.mpn_limit)
+    if not 1 <= a.rounds <= 5:raise ValueError('Rounds must be 1..5')
+    client=MerchantClient.authorized()
+    passes=[]
+    for _ in range(a.rounds):
+        result=run(sheet,client,os.environ.get('GMC_ACCOUNT_ID',ACCOUNT),a.limit,a.mpn_limit)
+        passes.append({'new_shopify_lookups':result['new_shopify_lookups'],
+                       'new_mpn_lookups':result['new_mpn_lookups'],
+                       'staff_resolved':result['staff_resolved']})
+        if not result['new_shopify_lookups'] and not result['new_mpn_lookups']:break
+    result['passes']=passes
+    result['lookup_totals']={k:sum(x[k] for x in passes) for k in ('new_shopify_lookups','new_mpn_lookups')}
     Path(a.out).mkdir(parents=True,exist_ok=True)
     (Path(a.out)/'staff_sku_sync_summary.json').write_text(json.dumps(result,indent=2),encoding='utf-8')
     print(json.dumps(result,indent=2))

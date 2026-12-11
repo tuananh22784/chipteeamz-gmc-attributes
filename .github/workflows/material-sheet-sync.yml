@@ -3,13 +3,18 @@ on:
   workflow_dispatch:
     inputs:
       refetch_batches:
-        description: 'Shopify refetch batches of up to 500 items each (no GMC scan)'
+        description: 'Shopify refetch batches of up to 500 items each'
         type: choice
         default: '1'
         options:
           - '1'
           - '2'
           - '3'
+      gmc_scan_pages:
+        description: 'GMC pages to scan daily (0 to skip, 1-20 bounded)'
+        type: choice
+        default: '3'
+        options: ['0', '1', '3', '5', '10', '20']
   schedule:
     - cron: '25 7 * * *'
 permissions:
@@ -36,6 +41,24 @@ jobs:
           key: gmc-v13-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
             gmc-v13-${{ github.ref_name }}-
+      - name: Continue bounded GMC processed-products scan (read-only)
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
+          MERCHANT_SERVICE_ACCOUNT_JSON: ${{ secrets.MERCHANT_SERVICE_ACCOUNT_JSON }}
+          GMC_ACCOUNT_ID: '535067632'
+          SHOPIFY_SHOP_DOMAIN: ${{ secrets.SHOPIFY_SHOP_DOMAIN }}
+          SHOPIFY_ADMIN_TOKEN: ${{ secrets.SHOPIFY_ADMIN_TOKEN }}
+          DAILY_GMC_PAGES: ${{ inputs.gmc_scan_pages || '3' }}
+        run: |
+          set -euo pipefail
+          test -s out/audit.csv
+          test -n "$MERCHANT_SERVICE_ACCOUNT_JSON" && test -n "$SHOPIFY_SHOP_DOMAIN" && test -n "$SHOPIFY_ADMIN_TOKEN"
+          if [ "$DAILY_GMC_PAGES" != '0' ]; then
+            printf '%s' "$MERCHANT_SERVICE_ACCOUNT_JSON" > merchant-credentials.json
+            chmod 600 merchant-credentials.json
+            trap 'rm -f merchant-credentials.json' EXIT
+            python gmc_daily_incremental_scan.py --out out --account 535067632 --page-size 500 --max-pages "$DAILY_GMC_PAGES"
+          fi
       - name: Sync confirmed material and rebuild audit
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ github.workspace }}/merchant-credentials.json
@@ -117,6 +140,8 @@ jobs:
           name: gmc-material-sheet-${{ github.run_id }}
           path: |
             out/material_sheet_sync_summary.json
+            out/gmc_daily_scan_summary.json
+            out/gmc_daily_scan_checkpoint.json
             out/staff_mpn_sync_summary.json
             out/staff_sku_sync_summary.json
             out/gmc_auto_summary.json

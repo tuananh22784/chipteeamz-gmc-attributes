@@ -140,6 +140,28 @@ def ingest(pending,existing_rules,history):
         stats['APPROVED']=stats.get('APPROVED',0)+1
     return remaining,existing_rules+new_rules,history+new_history,stats
 
+def validate_employee_sheet_header(tab, observed, expected):
+    """Accept harmless formatting and allowed trailing helper columns, not reordered inputs.
+
+    The canonical employee columns remain at their original positions; Google Sheets
+    strips trailing blank cells from a values.get response.  No implicit insertion,
+    shifting, deleting, or modifying user columns is permitted.
+    """
+    import unicodedata
+    def clean(v):
+        v=unicodedata.normalize('NFKC', str(v or '')).replace('\ufeff','').replace('\u200b','')
+        return ' '.join(v.strip().split()).casefold()
+    actual=[clean(v) for v in observed]
+    required=[clean(v) for v in expected]
+    if actual[:len(required)]!=required:
+        for i, want in enumerate(required):
+            got=actual[i] if i<len(actual) else '<missing>'
+            if got!=want:
+                raise ValueError(f'{tab} headers wrong at column {i+1}: expected {expected[i]!r}, got {observed[i] if i<len(observed) else "<missing>"!r}; do not overwrite user sheet')
+    # The worker owns only the fixed legacy prefix; remaining helper columns
+    # belong to the SKU/MPN employee enrichment and are left untouched.
+    return True
+
 class GoogleSheets:
     """Sheets API v4, using existing GCP service-account secret with Sheets scope."""
     def __init__(self,spreadsheet_id):
@@ -157,7 +179,7 @@ class GoogleSheets:
     def get_tab(self,tab,fields):
         data=self.call('GET','/values/'+tab+'!A1:Z100000').get('values',[])
         if not data:return []
-        if data[0][:len(fields)]!=fields:raise ValueError(tab+' headers wrong; do not overwrite user sheet')
+        validate_employee_sheet_header(tab,data[0],fields)
         return [dict(zip(fields,row+['']*(len(fields)-len(row)))) for row in data[1:] if any(str(v).strip() for v in row)]
     def set_tab(self,tab,rows,fields):
         data=[fields]+[[str(r.get(k,'')) for k in fields] for r in rows]
